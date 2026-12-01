@@ -99,6 +99,8 @@ The MediaMTX ports are only open with `MV_PREVIEW_MODE=webrtc` and no `PREVIEW_P
 
 `/readyz` is 200 when the composer heartbeat is fresh and, if a registry address is set, the Query API currently lists the node. `/metrics` is Prometheus text with the prefix `mxl_multiviewer_`.
 
+The web server never waits for a client: each connection has its own send queue. The WebSocket sends the UI status at most 10 times a second; a browser that falls more than 1 MiB behind is closed (log `web_client_dropped`, metric `mxl_multiviewer_web_clients_dropped_total`) and the UI reconnects.
+
 ### Settings
 
 Precedence is environment, then `MV_CONFIG_FILE` (one flat JSON object of strings), then the defaults. Unknown environment variables are ignored. Unknown file keys and invalid values exit 78. State this process writes for itself lives under `MV_STATE_DIR` (default `/config`).
@@ -188,7 +190,7 @@ docker run --gpus all --network host \
   -e MV_BACKEND=auto -e MXL_DOMAIN_SCAN_PATH=/Volumes/mxl \
   -e MXL_OUTPUT_DOMAIN_DIR=/Volumes/mxl/multiviewer \
   -v /Volumes/mxl:/Volumes/mxl -v mv-config:/config \
-  ghcr.io/leeo86/mxl-multiviewer:1.4.6
+  ghcr.io/leeo86/mxl-multiviewer:1.4.7
 ```
 
 The image sets `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` (video: NVENC for the WebRTC preview); a deployment that overrides it must keep `video`. `--network host` is the single-machine form. The platform Deployment uses the pod network and sets `NMOS_HOST_ADDRESS` from the pod IP.

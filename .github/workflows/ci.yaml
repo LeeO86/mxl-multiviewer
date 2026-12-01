@@ -100,6 +100,11 @@ jobs:
           chmod +x tests/integration/keyed.sh
           MXL_LIB_DIR=/opt/mxl/lib tests/integration/keyed.sh build/mxl-multiviewer build/mxl-mv-writer build/mxl-mv-sample
 
+      - name: Integration (slow web client)
+        run: |
+          chmod +x tests/integration/slow_client.sh
+          MXL_LIB_DIR=/opt/mxl/lib tests/integration/slow_client.sh build/mxl-multiviewer
+
       - name: Integration (WebRTC preview)
         run: |
           curl -fsSL -o /tmp/mediamtx.tgz https://github.com/bluenviron/mediamtx/releases/download/v1.20.1/mediamtx_v1.20.1_linux_amd64.tar.gz

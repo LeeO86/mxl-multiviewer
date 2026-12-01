@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -29,6 +30,9 @@ struct HttpResponse
 
 using HttpHandler = std::function<HttpResponse(HttpRequest const&)>;
 
+// One WebSocket text frame (unmasked, server to client) holding `text`, any length.
+std::string websocketFrame(std::string const& text);
+
 class HttpServer
 {
 public:
@@ -40,7 +44,10 @@ public:
     void start(int port, HttpHandler handler);
     void stop();
     [[nodiscard]] int port() const;
+    // Queues `text` for every WebSocket client and returns at once; never waits for a client.
     void broadcast(std::string const& text);
+    // WebSocket clients closed because they fell more than 1 MiB behind (since start).
+    [[nodiscard]] std::uint64_t droppedClients() const;
 
 private:
     struct Impl;

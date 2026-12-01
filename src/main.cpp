@@ -227,7 +227,12 @@ int main(int argc, char** argv)
         // gpu_memory_bytes: one RM control every 30 s instead of one per composed frame (1.4.2: 50/s per head).
         constexpr auto kGpuMemorySample = std::chrono::seconds(30);
         auto nextGpuMemory = std::chrono::steady_clock::now() + kGpuMemorySample;
-        int const eventMs = std::max(20, 1000 / std::max(1, config.overlayHz));
+        // The UI's status (about 5 to 20 KB, with the inputs, outputs and alarms) goes to
+        // every open browser at most 10 times a second; at the overlay rate (about 20/s) it was
+        // up to about 0.4 MB/s per browser, more than a browser behind an ingress could take (1.4.7).
+        int const eventMs = std::max(100, 1000 / std::max(1, config.overlayHz));
+        std::uint64_t droppedClients = 0;
+        metrics.inc("web_clients_dropped_total", {}, 0);
         while (!gStop.load())
         {
             runtime.setNmosUp(node.registered());
@@ -255,6 +260,11 @@ int main(int argc, char** argv)
             {
                 http.broadcast(api.eventsJson());
                 nextEvents = now + std::chrono::milliseconds(eventMs);
+                if (auto const dropped = http.droppedClients(); dropped > droppedClients)
+                {
+                    metrics.inc("web_clients_dropped_total", {}, static_cast<double>(dropped - droppedClients));
+                    droppedClients = dropped;
+                }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(mxl-multiviewer VERSION 1.4.6 LANGUAGES CXX)
+project(mxl-multiviewer VERSION 1.4.7 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -103,6 +103,7 @@ if(MV_BUILD_TESTS)
         tests/unit/test_control.cpp
         tests/unit/test_image.cpp
         tests/unit/test_preview.cpp
+        tests/unit/test_http.cpp
     )
     target_include_directories(unit-tests PRIVATE src third_party)
     target_link_libraries(unit-tests PRIVATE mv-core)
