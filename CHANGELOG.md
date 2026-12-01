@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+The web server no longer hangs when one browser reads the UI updates too slowly.
+
+- Symptom: `/livez`, `/readyz`, `/metrics` and the REST API stopped answering for seconds to minutes, now and then; Prometheus scrapes timed out and the kubelet restarted the multiviewer (liveness failed, exit 143). The picture kept rendering.
+- Cause: the UI status on the WebSocket (`/api/v1/events`, about 5 to 20 KB depending on inputs, outputs and alarms) went to every open browser about 20 times a second (the overlay rate, in steps of the 50 ms main loop), up to about 0.4 MB/s per browser. The server sent it with a blocking `send()` while it held the lock that every HTTP request needs. A browser that took the data more slowly (for example behind an ingress, on a slow network, or a sleeping laptop) made `send()` wait, and every request waited with it.
+- Fix:
+  - Each connection has its own send queue, and all sockets are non-blocking: the server never waits for a client. Nothing is sent while the lock is held.
+  - A browser that is more than 1 MiB behind is closed (log `web_client_dropped` with its address); the web UI reconnects by itself.
+  - Plain HTTP replies are queued the same way; a connection that sends or takes nothing for 30 s is closed.
+  - The UI status goes out at most 10 times a second (it followed `MV_OVERLAY_HZ`, default 25, in practice about 20 a second). The overlay on the outputs still redraws at `MV_OVERLAY_HZ`.
+  - WebSocket messages above 64 KiB now have the correct 64-bit length; before, a large status (many inputs and alarms) was sent broken and the browser dropped the connection.
+- New metric: `mxl_multiviewer_web_clients_dropped_total` (counter): browsers closed because they read too slowly. Should stay flat or grow rarely.
+- New `tests/integration/slow_client.sh` (CI): a WebSocket client that never reads; `/livez` and `/metrics` must answer within 100 ms for 30 s, and the client must then be dropped. 1.4.6 fails it (`/livez` hung after about 20 s); this version passes.
+
 ## 1.4.6
 
 Output counters on `/metrics` from the start (platform: dashboards showed "no data" for late and missed frames on 1.4.5).

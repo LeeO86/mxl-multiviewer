@@ -99,6 +99,8 @@ The MediaMTX ports are only open with `MV_PREVIEW_MODE=webrtc` and no `PREVIEW_P
 
 `/readyz` is 200 when the composer heartbeat is fresh and, if a registry address is set, the Query API currently lists the node. `/metrics` is Prometheus text with the prefix `mxl_multiviewer_`.
 
+The web server never waits for a client: each connection has its own send queue. The WebSocket sends the UI status at most 10 times a second; a browser that falls more than 1 MiB behind is closed (log `web_client_dropped`, metric `mxl_multiviewer_web_clients_dropped_total`) and the UI reconnects.
+
 ### Settings
 
 Precedence is environment, then `MV_CONFIG_FILE` (one flat JSON object of strings), then the defaults. Unknown environment variables are ignored. Unknown file keys and invalid values exit 78. State this process writes for itself lives under `MV_STATE_DIR` (default `/config`).

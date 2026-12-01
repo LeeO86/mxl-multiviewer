@@ -103,6 +103,7 @@ if(MV_BUILD_TESTS)
         tests/unit/test_control.cpp
         tests/unit/test_image.cpp
         tests/unit/test_preview.cpp
+        tests/unit/test_http.cpp
     )
     target_include_directories(unit-tests PRIVATE src third_party)
     target_link_libraries(unit-tests PRIVATE mv-core)

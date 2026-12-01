@@ -1,18 +1,24 @@
 #include "ops/httpserver.hpp"
 
+#include "util/logging.hpp"
 #include "util/sha1.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <list>
 #include <mutex>
-#include <poll.h>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -23,6 +29,15 @@ namespace mv
 namespace
 {
 constexpr std::size_t kMaxBodyBytes = 16u * 1024u * 1024u;
+constexpr std::size_t kMaxHeaderBytes = 64u * 1024u;
+// A WebSocket client may have this much waiting for it (on top of the socket's own buffer);
+// a client that falls further behind is closed and reconnects (the UI does that by itself).
+constexpr std::size_t kMaxWebSocketQueue = 1024u * 1024u;
+// The kernel's send buffer of a WebSocket connection: fixed, so a slow client is noticed after
+// a few seconds instead of after the kernel's autotuned buffer (up to 4 MiB) has filled.
+constexpr int kWebSocketSendBuffer = 256 * 1024;
+// A plain HTTP connection that sends or takes nothing for this long is closed.
+constexpr auto kIdleTimeout = std::chrono::seconds(30);
 
 std::string lower(std::string text)
 {
@@ -31,21 +46,6 @@ std::string lower(std::string text)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     return text;
-}
-
-bool sendAll(int fd, char const* data, std::size_t size)
-{
-    std::size_t sent = 0;
-    while (sent < size)
-    {
-        auto const n = ::send(fd, data + sent, size - sent, MSG_NOSIGNAL);
-        if (n <= 0)
-        {
-            return false;
-        }
-        sent += static_cast<std::size_t>(n);
-    }
-    return true;
 }
 
 std::string statusText(int status)
@@ -66,223 +66,382 @@ std::string statusText(int status)
         return "Conflict";
     case 413:
         return "Payload Too Large";
+    case 431:
+        return "Request Header Fields Too Large";
     case 503:
         return "Service Unavailable";
     default:
         return "Error";
     }
 }
+
+void setNonBlocking(int fd)
+{
+    int const flags = ::fcntl(fd, F_GETFL, 0);
+    ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+std::string peerAddress(int fd)
+{
+    sockaddr_in peer{};
+    socklen_t len = sizeof(peer);
+    if (::getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &len) != 0)
+    {
+        return "-";
+    }
+    char text[INET_ADDRSTRLEN] = {};
+    ::inet_ntop(AF_INET, &peer.sin_addr, text, sizeof(text));
+    return std::string(text) + ":" + std::to_string(ntohs(peer.sin_port));
+}
+
+std::string httpMessage(HttpResponse const& response)
+{
+    std::string message = "HTTP/1.1 " + std::to_string(response.status) + " " + statusText(response.status) + "\r\nContent-Type: " + response.contentType +
+                          "\r\nContent-Length: " + std::to_string(response.body.size()) + "\r\n";
+    for (auto const& [name, value] : response.headers)
+    {
+        message += name + ": " + value + "\r\n";
+    }
+    message += "Connection: close\r\n\r\n" + response.body;
+    return message;
+}
 } // namespace
 
+std::string websocketFrame(std::string const& text)
+{
+    // A single unmasked text frame: 7-bit length, or 126 + 16-bit, or 127 + 64-bit (RFC 6455 5.2).
+    std::string frame;
+    frame.push_back(static_cast<char>(0x81));
+    if (text.size() < 126)
+    {
+        frame.push_back(static_cast<char>(text.size()));
+    }
+    else if (text.size() < 65536)
+    {
+        frame.push_back(static_cast<char>(126));
+        frame.push_back(static_cast<char>((text.size() >> 8) & 0xff));
+        frame.push_back(static_cast<char>(text.size() & 0xff));
+    }
+    else
+    {
+        frame.push_back(static_cast<char>(127));
+        for (int shift = 56; shift >= 0; shift -= 8)
+        {
+            frame.push_back(static_cast<char>((static_cast<std::uint64_t>(text.size()) >> shift) & 0xff));
+        }
+    }
+    frame += text;
+    return frame;
+}
+
+// One poll thread owns every socket. All sockets are non-blocking, and each connection has its
+// own output queue that the poll thread sends when the socket can take more. broadcast() only
+// appends to the queues (under connMu) and wakes the poll thread: nothing is ever sent while
+// connMu is held, so one slow client cannot hold up /livez, /metrics or any other request
+// (before 1.4.7 a browser that read the UI updates too slowly blocked them all).
 struct HttpServer::Impl
 {
     int listenFd = -1;
+    int wakeFd = -1;
     int boundPort = 0;
     std::atomic<bool> run{false};
+    std::atomic<std::uint64_t> dropped{0};
     std::thread thread;
     HttpHandler handler;
-    std::mutex clientMu;
-    std::vector<int> sockets;
     struct Conn
     {
         int fd = -1;
+        std::string peer;
         bool websocket = false;
-        std::string buffer;
+        bool closeAfterWrite = false;
+        bool peerClosed = false;
+        std::chrono::steady_clock::time_point lastActivity = std::chrono::steady_clock::now();
+        std::atomic<bool> dead{false};
+        std::string in;
+        std::string out;
     };
     std::mutex connMu;
-    std::vector<Conn> conns;
+    std::list<Conn> conns;
 
-    void loop()
+    void wake()
     {
-        while (run.load())
+        std::uint64_t one = 1;
+        if (wakeFd >= 0)
         {
-            std::vector<pollfd> fds;
-            fds.push_back(pollfd{listenFd, POLLIN, 0});
+            [[maybe_unused]] auto n = ::write(wakeFd, &one, sizeof(one));
+        }
+    }
+
+    // Parses one complete request from conn.in (one request per connection: Connection: close).
+    // Only the poll thread touches conn.in; broadcast() only appends to conn.out under connMu.
+    std::vector<HttpRequest> parse(Conn& conn)
+    {
+        std::vector<HttpRequest> requests;
+        if (conn.dead || conn.websocket || conn.closeAfterWrite)
+        {
+            return requests;
+        }
+        auto const headerEnd = conn.in.find("\r\n\r\n");
+        if (headerEnd == std::string::npos)
+        {
+            if (conn.in.size() > kMaxHeaderBytes)
             {
+                HttpResponse refused;
+                refused.status = 431;
+                refused.contentType = "application/json";
+                refused.body = "{\"error\":\"the request head is too large\"}";
                 std::lock_guard lock{connMu};
-                for (auto const& conn : conns)
-                {
-                    fds.push_back(pollfd{conn.fd, POLLIN, 0});
-                }
+                conn.out += httpMessage(refused);
+                conn.closeAfterWrite = true;
+                conn.in.clear();
             }
-            int const ready = ::poll(fds.data(), static_cast<nfds_t>(fds.size()), 200);
-            if (ready < 0)
+            return requests;
+        }
+        std::string const head = conn.in.substr(0, headerEnd);
+        std::size_t bodyLen = 0;
+        HttpRequest request;
+        std::istringstream lines(head);
+        std::string requestLine;
+        std::getline(lines, requestLine);
+        if (!requestLine.empty() && requestLine.back() == '\r')
+        {
+            requestLine.pop_back();
+        }
+        {
+            std::istringstream rl(requestLine);
+            std::string target;
+            rl >> request.method >> target;
+            auto const q = target.find('?');
+            request.path = q == std::string::npos ? target : target.substr(0, q);
+            request.query = q == std::string::npos ? std::string{} : target.substr(q + 1);
+        }
+        std::string line;
+        while (std::getline(lines, line))
+        {
+            if (!line.empty() && line.back() == '\r')
+            {
+                line.pop_back();
+            }
+            auto const colon = line.find(':');
+            if (colon == std::string::npos)
             {
                 continue;
             }
-            if (!fds.empty() && (fds[0].revents & POLLIN) != 0)
+            auto key = lower(line.substr(0, colon));
+            auto value = line.substr(colon + 1);
+            while (!value.empty() && value.front() == ' ')
             {
-                int const fd = ::accept(listenFd, nullptr, nullptr);
-                if (fd >= 0)
-                {
-                    std::lock_guard lock{connMu};
-                    conns.push_back(Conn{fd, false, {}});
-                }
+                value.erase(value.begin());
             }
-            struct Job
+            if (key == "content-length")
             {
-                int fd = -1;
-                HttpRequest request;
-            };
-            std::vector<Job> jobs;
-            std::vector<int> drop;
-            {
-                std::lock_guard lock{connMu};
-                for (std::size_t i = 1; i < fds.size(); ++i)
-                {
-                    if ((fds[i].revents & (POLLIN | POLLHUP | POLLERR)) == 0)
-                    {
-                        continue;
-                    }
-                    auto& conn = conns[i - 1];
-                    char buf[4096];
-                    auto const n = ::recv(conn.fd, buf, sizeof(buf), 0);
-                    if (n <= 0)
-                    {
-                        drop.push_back(conn.fd);
-                        continue;
-                    }
-                    conn.buffer.append(buf, buf + n);
-                    if (conn.websocket)
-                    {
-                        if (!conn.buffer.empty() && (static_cast<unsigned char>(conn.buffer[0]) & 0x0f) == 0x8)
-                        {
-                            drop.push_back(conn.fd);
-                        }
-                        conn.buffer.clear();
-                        continue;
-                    }
-                    auto const headerEnd = conn.buffer.find("\r\n\r\n");
-                    if (headerEnd == std::string::npos)
-                    {
-                        continue;
-                    }
-                    std::string const head = conn.buffer.substr(0, headerEnd);
-                    std::size_t bodyLen = 0;
-                    HttpRequest request;
-                    std::istringstream lines(head);
-                    std::string requestLine;
-                    std::getline(lines, requestLine);
-                    if (!requestLine.empty() && requestLine.back() == '\r')
-                    {
-                        requestLine.pop_back();
-                    }
-                    {
-                        std::istringstream rl(requestLine);
-                        std::string target;
-                        rl >> request.method >> target;
-                        auto const q = target.find('?');
-                        if (q == std::string::npos)
-                        {
-                            request.path = target;
-                        }
-                        else
-                        {
-                            request.path = target.substr(0, q);
-                            request.query = target.substr(q + 1);
-                        }
-                    }
-                    std::string line;
-                    while (std::getline(lines, line))
-                    {
-                        if (!line.empty() && line.back() == '\r')
-                        {
-                            line.pop_back();
-                        }
-                        auto const colon = line.find(':');
-                        if (colon == std::string::npos)
-                        {
-                            continue;
-                        }
-                        auto key = lower(line.substr(0, colon));
-                        auto value = line.substr(colon + 1);
-                        while (!value.empty() && value.front() == ' ')
-                        {
-                            value.erase(value.begin());
-                        }
-                        request.headers[key] = value;
-                        if (key == "content-length")
-                        {
-                            bodyLen = static_cast<std::size_t>(std::strtoul(value.c_str(), nullptr, 10));
-                        }
-                    }
-                    // Uploads (pictures, imports) are a few MiB; a larger body is refused before it is read.
-                    if (bodyLen > kMaxBodyBytes)
-                    {
-                        std::string const body = "{\"error\":\"the body is too large\"}";
-                        std::string const refused = "HTTP/1.1 413 " + statusText(413) + "\r\nContent-Type: application/json\r\nContent-Length: " +
-                                                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-                        sendAll(conn.fd, refused.data(), refused.size());
-                        drop.push_back(conn.fd);
-                        continue;
-                    }
-                    if (conn.buffer.size() < headerEnd + 4 + bodyLen)
-                    {
-                        continue;
-                    }
-                    request.body = conn.buffer.substr(headerEnd + 4, bodyLen);
-                    conn.buffer.erase(0, headerEnd + 4 + bodyLen);
-                    jobs.push_back(Job{conn.fd, std::move(request)});
-                }
+                bodyLen = static_cast<std::size_t>(std::strtoull(value.c_str(), nullptr, 10));
             }
-            std::vector<int> upgraded;
-            for (auto const& job : jobs)
-            {
-                HttpResponse response;
-                if (handler)
-                {
-                    response = handler(job.request);
-                }
-                if (response.websocket)
-                {
-                    auto const keyIt = job.request.headers.find("sec-websocket-key");
-                    auto const key = keyIt == job.request.headers.end() ? std::string{} : keyIt->second;
-                    auto const digest = sha1(std::string_view(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
-                    auto const accept = base64Encode(digest.data(), digest.size());
-                    std::string upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept +
-                                          "\r\n\r\n";
-                    if (!sendAll(job.fd, upgrade.data(), upgrade.size()))
-                    {
-                        drop.push_back(job.fd);
-                    }
-                    else
-                    {
-                        upgraded.push_back(job.fd);
-                    }
-                    continue;
-                }
-                std::string message = "HTTP/1.1 " + std::to_string(response.status) + " " + statusText(response.status) + "\r\nContent-Type: " +
-                                      response.contentType + "\r\nContent-Length: " + std::to_string(response.body.size()) + "\r\n";
-                for (auto const& [name, value] : response.headers)
-                {
-                    message += name + ": " + value + "\r\n";
-                }
-                message += "Connection: close\r\n\r\n" + response.body;
-                sendAll(job.fd, message.data(), message.size());
-                drop.push_back(job.fd);
-            }
-            if (!upgraded.empty())
+            request.headers[key] = std::move(value);
+        }
+        // Uploads (pictures, imports) are a few MiB; a larger body is refused before it is read.
+        if (bodyLen > kMaxBodyBytes)
+        {
+            HttpResponse refused;
+            refused.status = 413;
+            refused.contentType = "application/json";
+            refused.body = "{\"error\":\"the body is too large\"}";
+            std::lock_guard lock{connMu};
+            conn.out += httpMessage(refused);
+            conn.closeAfterWrite = true;
+            conn.in.clear();
+            return requests;
+        }
+        if (conn.in.size() < headerEnd + 4 + bodyLen)
+        {
+            return requests;
+        }
+        request.body = conn.in.substr(headerEnd + 4, bodyLen);
+        conn.in.erase(0, headerEnd + 4 + bodyLen);
+        requests.push_back(std::move(request));
+        return requests;
+    }
+
+    void respond(Conn& conn, HttpRequest const& request)
+    {
+        HttpResponse response;
+        if (handler)
+        {
+            response = handler(request);
+        }
+        if (response.websocket)
+        {
+            ::setsockopt(conn.fd, SOL_SOCKET, SO_SNDBUF, &kWebSocketSendBuffer, sizeof(kWebSocketSendBuffer));
+        }
+        std::lock_guard lock{connMu};
+        if (response.websocket)
+        {
+            auto const keyIt = request.headers.find("sec-websocket-key");
+            auto const key = keyIt == request.headers.end() ? std::string{} : keyIt->second;
+            auto const digest = sha1(std::string_view(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+            conn.out += "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
+                        base64Encode(digest.data(), digest.size()) + "\r\n\r\n";
+            conn.websocket = true;
+            return;
+        }
+        conn.out += httpMessage(response);
+        conn.closeAfterWrite = true;
+    }
+
+    void loop()
+    {
+        std::vector<pollfd> fds;
+        std::vector<Conn*> polled;
+        while (run.load())
+        {
+            fds.clear();
+            polled.clear();
+            fds.push_back(pollfd{listenFd, POLLIN, 0});
+            fds.push_back(pollfd{wakeFd, POLLIN, 0});
             {
                 std::lock_guard lock{connMu};
                 for (auto& conn : conns)
                 {
-                    if (std::find(upgraded.begin(), upgraded.end(), conn.fd) != upgraded.end())
+                    // After the peer's EOF only the reply is left: POLLIN would fire forever.
+                    short events = conn.peerClosed ? 0 : POLLIN;
+                    if (!conn.out.empty())
                     {
-                        conn.websocket = true;
+                        events |= POLLOUT;
+                    }
+                    fds.push_back(pollfd{conn.fd, events, 0});
+                    polled.push_back(&conn);
+                }
+            }
+            if (::poll(fds.data(), static_cast<nfds_t>(fds.size()), 200) < 0)
+            {
+                continue;
+            }
+            if ((fds[1].revents & POLLIN) != 0)
+            {
+                std::uint64_t drained = 0;
+                [[maybe_unused]] auto n = ::read(wakeFd, &drained, sizeof(drained));
+            }
+            if ((fds[0].revents & POLLIN) != 0)
+            {
+                for (;;)
+                {
+                    int const fd = ::accept(listenFd, nullptr, nullptr);
+                    if (fd < 0)
+                    {
+                        break;
+                    }
+                    setNonBlocking(fd);
+                    auto peer = peerAddress(fd);
+                    std::lock_guard lock{connMu};
+                    auto& conn = conns.emplace_back();
+                    conn.fd = fd;
+                    conn.peer = std::move(peer);
+                    conn.lastActivity = std::chrono::steady_clock::now();
+                }
+            }
+            for (std::size_t i = 0; i < polled.size(); ++i)
+            {
+                auto& conn = *polled[i];
+                auto const revents = fds[i + 2].revents;
+                if ((revents & (POLLERR | POLLNVAL)) != 0)
+                {
+                    conn.dead = true;
+                    continue;
+                }
+                if ((revents & (POLLIN | POLLHUP)) != 0)
+                {
+                    char buf[16384];
+                    for (;;)
+                    {
+                        auto const n = ::recv(conn.fd, buf, sizeof(buf), 0);
+                        if (n > 0)
+                        {
+                            conn.lastActivity = std::chrono::steady_clock::now();
+                            if (conn.websocket)
+                            {
+                                // Clients only ever send close frames to us; anything else is ignored.
+                                if ((static_cast<unsigned char>(buf[0]) & 0x0f) == 0x8)
+                                {
+                                    conn.dead = true;
+                                    break;
+                                }
+                                continue;
+                            }
+                            conn.in.append(buf, buf + n);
+                            if (conn.in.size() > kMaxHeaderBytes + kMaxBodyBytes)
+                            {
+                                conn.dead = true;
+                                break;
+                            }
+                            continue;
+                        }
+                        if (n == 0)
+                        {
+                            conn.peerClosed = true; // the answer may still go out
+                        }
+                        else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+                        {
+                            conn.dead = true;
+                        }
+                        break;
+                    }
+                    if (!conn.dead)
+                    {
+                        for (auto const& request : parse(conn))
+                        {
+                            respond(conn, request);
+                        }
+                    }
+                }
+                // Send the output queue as far as the socket takes it; never under connMu.
+                std::string pending;
+                {
+                    std::lock_guard lock{connMu};
+                    pending.swap(conn.out);
+                }
+                std::size_t sent = 0;
+                while (sent < pending.size())
+                {
+                    auto const n = ::send(conn.fd, pending.data() + sent, pending.size() - sent, MSG_NOSIGNAL);
+                    if (n > 0)
+                    {
+                        sent += static_cast<std::size_t>(n);
+                        conn.lastActivity = std::chrono::steady_clock::now();
+                        continue;
+                    }
+                    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+                    {
+                        break;
+                    }
+                    conn.dead = true;
+                    break;
+                }
+                {
+                    std::lock_guard lock{connMu};
+                    conn.out.insert(0, pending, sent, std::string::npos);
+                    if (conn.out.empty() && (conn.closeAfterWrite || conn.peerClosed))
+                    {
+                        conn.dead = true;
                     }
                 }
             }
-            if (!drop.empty())
+            auto const now = std::chrono::steady_clock::now();
+            std::lock_guard lock{connMu};
+            for (auto it = conns.begin(); it != conns.end();)
             {
-                std::lock_guard lock{connMu};
-                for (int fd : drop)
+                if (!it->websocket && now - it->lastActivity > kIdleTimeout)
                 {
-                    ::close(fd);
+                    it->dead = true;
                 }
-                conns.erase(std::remove_if(conns.begin(), conns.end(), [&](Conn const& conn) {
-                    return std::find(drop.begin(), drop.end(), conn.fd) != drop.end();
-                }),
-                    conns.end());
+                if (it->dead)
+                {
+                    ::close(it->fd);
+                    it = conns.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
             }
         }
     }
@@ -328,6 +487,8 @@ void HttpServer::start(int port, HttpHandler handler)
     {
         throw std::runtime_error("listen failed");
     }
+    setNonBlocking(impl_->listenFd);
+    impl_->wakeFd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     impl_->run.store(true);
     impl_->thread = std::thread([this] { impl_->loop(); });
 }
@@ -339,15 +500,20 @@ void HttpServer::stop()
         return;
     }
     impl_->run.store(false);
-    if (impl_->listenFd >= 0)
-    {
-        ::shutdown(impl_->listenFd, SHUT_RDWR);
-        ::close(impl_->listenFd);
-        impl_->listenFd = -1;
-    }
+    impl_->wake();
     if (impl_->thread.joinable())
     {
         impl_->thread.join();
+    }
+    if (impl_->listenFd >= 0)
+    {
+        ::close(impl_->listenFd);
+        impl_->listenFd = -1;
+    }
+    if (impl_->wakeFd >= 0)
+    {
+        ::close(impl_->wakeFd);
+        impl_->wakeFd = -1;
     }
     std::lock_guard lock{impl_->connMu};
     for (auto& conn : impl_->conns)
@@ -362,28 +528,38 @@ int HttpServer::port() const
     return impl_->boundPort;
 }
 
+std::uint64_t HttpServer::droppedClients() const
+{
+    return impl_->dropped.load();
+}
+
 void HttpServer::broadcast(std::string const& text)
 {
-    std::vector<std::uint8_t> frame;
-    frame.push_back(0x81);
-    if (text.size() < 126)
+    auto const frame = websocketFrame(text);
+    std::vector<std::pair<std::string, std::size_t>> droppedNow;
     {
-        frame.push_back(static_cast<std::uint8_t>(text.size()));
-    }
-    else
-    {
-        frame.push_back(126);
-        frame.push_back(static_cast<std::uint8_t>((text.size() >> 8) & 0xff));
-        frame.push_back(static_cast<std::uint8_t>(text.size() & 0xff));
-    }
-    frame.insert(frame.end(), text.begin(), text.end());
-    std::lock_guard lock{impl_->connMu};
-    for (auto& conn : impl_->conns)
-    {
-        if (conn.websocket)
+        std::lock_guard lock{impl_->connMu};
+        for (auto& conn : impl_->conns)
         {
-            sendAll(conn.fd, reinterpret_cast<char const*>(frame.data()), frame.size());
+            if (!conn.websocket || conn.dead)
+            {
+                continue;
+            }
+            if (conn.out.size() + frame.size() > kMaxWebSocketQueue)
+            {
+                // Too slow: closed rather than queued without bound (the poll thread closes it).
+                conn.dead = true;
+                droppedNow.emplace_back(conn.peer, conn.out.size());
+                continue;
+            }
+            conn.out += frame;
         }
+    }
+    impl_->wake();
+    for (auto const& [peer, queued] : droppedNow)
+    {
+        impl_->dropped.fetch_add(1);
+        logWarn("web_client_dropped", {{"peer", peer}, {"queued_bytes", std::to_string(queued)}, {"reason", "reads the UI updates too slowly"}});
     }
 }
 } // namespace mv

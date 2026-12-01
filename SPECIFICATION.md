@@ -368,7 +368,7 @@ Vue 3, embedded, no CDN. Unauthenticated, same posture as the siblings: protecte
 | GET | `/api/v1/images/{name}` | one stored picture, with its Content-Type |
 | PUT | `/api/v1/images/{name}` | store a picture: the body is the file, `Content-Type` its type; 201 with `width`, `height`, `frames`; 400 when the name, type, magic bytes, size, or decoding fail. Names are 1–100 letters, digits, `.`, `_`, `-`, not starting with `.` |
 | DELETE | `/api/v1/images/{name}` | delete a stored picture; 409 while an image tile of a layout shows it |
-| GET | `/api/v1/events` | WebSocket: inputs, meters (at overlay rate), alarms, outputs |
+| GET | `/api/v1/events` | WebSocket: inputs, meters, alarms, outputs (at most 10 times a second; at `MV_OVERLAY_HZ` when that is lower) |
 | GET | `/preview.jpg` | latest JPEG of head 1; `?head=<h>` for another head. 404 with `MV_PREVIEW_MODE=webrtc` |
 | GET | `/api/v1/preview/map` | the WebRTC mosaic's tile map (§8.4) |
 | GET | `/widgets` | the operator-screen widgets (§8.5) |
@@ -390,6 +390,8 @@ On `WEB_PORT` (default 8110):
 - `/readyz` — 200 when the composer heartbeat is fresh and, if `NMOS_ENABLE=true` and a registry address is set, the Query API currently returns the node. Otherwise 503 with a JSON reason. Inputs in `waiting` do not by themselves fail readiness: the wall is producing slates and the output flow exists.
 - `/statusz` — 200, JSON snapshot: `inputs` (as `GET /api/v1/inputs`) and `preview` (§8.4).
 - `/metrics` — Prometheus text, prefix `mxl_multiviewer_`.
+
+One poll thread serves all HTTP and WebSocket connections. Every socket is non-blocking and each connection has its own send queue, so no client can hold up another request (1.4.7). A WebSocket client that falls more than 1 MiB behind (plus a 256 KiB socket buffer) is closed, logged as `web_client_dropped` with its address and counted in `web_clients_dropped_total`; the web UI reconnects. A plain HTTP connection idle for 30 s is closed. WebSocket frames use the 64-bit length above 64 KiB.
 
 ### 8.4 WebRTC preview (1.4.0)
 
@@ -529,6 +531,7 @@ Prefix `mxl_multiviewer_`.
 | `alarms_total` | counter | `input`, `name` |
 | `tsl_messages_total` | counter | `transport` (`udp`/`tcp`) |
 | `nmos_registry_up` | gauge 0/1 | |
+| `web_clients_dropped_total` | counter: WebSocket clients closed because they fell more than 1 MiB behind (§8.3) | |
 | `nmos_activations_total` | counter | `input`, `kind` |
 | `preview_mode` | gauge 1 for the mode | `mode` (`jpeg`, `webrtc`) |
 | `preview_seconds` | histogram | `head`: the preview step on the head thread (JPEG encode, or the mosaic tile) |
