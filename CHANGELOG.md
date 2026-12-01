@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.7
 
 The web server no longer hangs when one browser reads the UI updates too slowly.
 
