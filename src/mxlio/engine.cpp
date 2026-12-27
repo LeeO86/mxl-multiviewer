@@ -15,6 +15,7 @@
 #include "media/scale.hpp"
 #include "media/timebase.hpp"
 #include "nmos/ids.hpp"
+#include "util/atomicfile.hpp"
 #include "util/httpclient.hpp"
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
@@ -248,6 +249,9 @@ struct Engine::Impl
     std::atomic<bool> run{false};
     std::string domainId;
     std::mutex routeMu;
+    // Held over a change of the routes and its file, so the files are written in order. The file is
+    // written without routeMu: the readers take that one for every grain.
+    std::mutex persistMu;
     std::vector<Route> videoRoutes;
     std::vector<Route> audioRoutes;
     std::vector<std::shared_ptr<Snap>> snaps;
@@ -267,7 +271,6 @@ struct Engine::Impl
     std::function<void(int, std::string const&, std::string const&, VideoFormat const&)> onFlow;
     int tslUdp = -1;
     int tslListen = -1;
-    bool loadingRoutes = false;
     Frame422 background;
     // Input threads read it per grain; a head turns it off when CUDA keeps failing.
     std::atomic<bool> useCuda{false};
@@ -808,7 +811,7 @@ struct Engine::Impl
                     saved.gpu = cudaUploadFrame(payload, rowBytes, alphaKey, keyRow, width, height);
                 }
                 // The alarms read the grain on the GPU too: on the CPU they were two more passes
-                // over every grain, most of a reader thread's CPU (platform: 36-42 % of a core per
+                // over every grain, most of a reader thread's CPU (36-42 % of a core per
                 // 1080p50 input). The result comes back one grain later, without waiting.
                 gpuAlarms = saved.gpu != nullptr;
                 if (gpuAlarms && !cudaAlarmScan(*saved.gpu, 32, grain.index))
@@ -1623,12 +1626,17 @@ struct Engine::Impl
         std::vector<Frame422> tileImages;
         PreparedOverlay prepared;
         std::uint64_t preparedVersion = 0;
+        auto const flowsOpen = [&] {
+            int const channels = runtime.headAudioChannels(head);
+            return videoWriter != nullptr && (audioWriter != nullptr || (channels != 2 && channels != 16));
+        };
         OutputView view = runtime.output(head);
         startHeadCounters(metrics, head);
         view.domainId = domainId;
         view.backend = "cpu";
         view.videoFlowId = videoFlow;
         view.audioFlowId = audioWriter != nullptr ? audioFlow : "";
+        view.flowsOpen = flowsOpen();
 
         while (run.load())
         {
@@ -1659,6 +1667,7 @@ struct Engine::Impl
                     index = mxlGetCurrentIndex(&rate);
                     view.videoFlowId = videoFlow;
                     view.audioFlowId = audioWriter != nullptr ? audioFlow : "";
+                    view.flowsOpen = flowsOpen();
                     view.format = formatToken;
                 }
                 layoutToken = runtime.headLayout(head);
@@ -2096,14 +2105,9 @@ struct Engine::Impl
         }
     }
 
-    void persistRoutes()
+    // The content of routes.json (the caller holds routeMu).
+    std::string routesJson() const
     {
-        if (loadingRoutes || config.stateDir.empty())
-        {
-            return;
-        }
-        std::error_code ec;
-        std::filesystem::create_directories(config.stateDir, ec);
         std::ostringstream out;
         out << "{\"routes\":[";
         bool first = true;
@@ -2127,16 +2131,7 @@ struct Engine::Impl
             write(input, false, audioRoutes[static_cast<std::size_t>(input - 1)]);
         }
         out << "]}";
-        auto const path = std::filesystem::path(config.stateDir) / "routes.json";
-        auto const tmp = path.string() + ".tmp";
-        std::ofstream file(tmp, std::ios::trunc);
-        if (!file)
-        {
-            return;
-        }
-        file << out.str();
-        file.close();
-        std::filesystem::rename(tmp, path, ec);
+        return out.str();
     }
 
     void loadRoutes()
@@ -2159,7 +2154,6 @@ struct Engine::Impl
         {
             return;
         }
-        loadingRoutes = true;
         for (auto const& item : routes->second.get<picojson::array>())
         {
             if (!item.is<picojson::object>())
@@ -2190,7 +2184,6 @@ struct Engine::Impl
             route.flowId = str("flow_id");
             route.senderId = str("sender_id");
         }
-        loadingRoutes = false;
     }
 
     void tslMain()
@@ -2417,14 +2410,22 @@ void Engine::setRoute(int input, bool video, bool enable, std::string domainId, 
     {
         return;
     }
-    std::lock_guard lock{impl_->routeMu};
+    std::lock_guard order{impl_->persistMu};
+    std::unique_lock lock{impl_->routeMu};
     auto& route = video ? impl_->videoRoutes[static_cast<std::size_t>(input - 1)] : impl_->audioRoutes[static_cast<std::size_t>(input - 1)];
     route.enable = enable;
     route.domainId = std::move(domainId);
     route.flowId = std::move(flowId);
     route.senderId = std::move(senderId);
     impl_->metrics.inc("nmos_activations_total", {{"input", std::to_string(input)}, {"kind", video ? "video" : "audio"}});
-    impl_->persistRoutes();
+    auto const text = impl_->routesJson();
+    lock.unlock();
+    if (!impl_->config.stateDir.empty())
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(impl_->config.stateDir, ec);
+        writeFileAtomic((std::filesystem::path(impl_->config.stateDir) / "routes.json").string(), text);
+    }
 }
 
 std::vector<RouteState> Engine::routes() const

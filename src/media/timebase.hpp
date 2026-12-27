@@ -13,6 +13,10 @@ std::uint64_t indexToTimestamp(std::int64_t rateNumerator, std::int64_t rateDeno
 // CLOCK_TAI when the kernel exposes it, otherwise CLOCK_REALTIME.
 std::uint64_t taiNowNs();
 
+// CLOCK_TAI minus UTC in whole seconds: 37 on a host whose kernel knows the offset, 0 where it was never set.
+long taiOffsetSeconds();
+constexpr long kTaiUtcOffsetS = 37;
+
 // `25`, `50`, `30000/1001`, `2997` (→ 30000/1001), `2398`, `5994`.
 bool parseRateToken(std::string const& text, int& numerator, int& denominator);
 

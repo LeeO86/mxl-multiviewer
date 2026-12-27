@@ -1,6 +1,7 @@
 #include "layout/book.hpp"
 
 #include "layout/migrate.hpp"
+#include "util/atomicfile.hpp"
 #include "util/logging.hpp"
 
 #include <cstdio>
@@ -93,7 +94,8 @@ LayoutBookStore::LayoutBookStore(int maxInputs, std::string const& active, std::
             names += (names.empty() ? "" : ",") + name;
         }
         logInfo("layouts_migrated", {{"path", path_}, {"layouts", names}, {"backup", backup}});
-        persistUnlocked();
+        std::unique_lock lock{mutex_};
+        persist(lock);
     }
 }
 
@@ -130,9 +132,9 @@ bool LayoutBookStore::hasUnlocked(std::string const& name) const
 
 void LayoutBookStore::saveHead(int head, std::string const& name)
 {
-    std::lock_guard lock{mutex_};
+    std::unique_lock lock{mutex_};
     book_.heads[head] = name;
-    persistUnlocked();
+    persist(lock);
 }
 
 std::optional<std::string> LayoutBookStore::savedHead(int head) const
@@ -148,7 +150,7 @@ std::optional<std::string> LayoutBookStore::savedHead(int head) const
 
 bool LayoutBookStore::setStartLayout(int head, std::optional<std::string> const& name)
 {
-    std::lock_guard lock{mutex_};
+    std::unique_lock lock{mutex_};
     if (name && !hasUnlocked(*name))
     {
         return false;
@@ -161,7 +163,7 @@ bool LayoutBookStore::setStartLayout(int head, std::optional<std::string> const&
     {
         book_.startLayouts.erase(head);
     }
-    persistUnlocked();
+    persist(lock);
     return true;
 }
 
@@ -205,7 +207,7 @@ std::string LayoutBookStore::activeName() const
 
 bool LayoutBookStore::activate(std::string const& name, int heads)
 {
-    std::lock_guard lock{mutex_};
+    std::unique_lock lock{mutex_};
     for (auto const& layout : book_.layouts)
     {
         if (layout.name == name)
@@ -215,7 +217,7 @@ bool LayoutBookStore::activate(std::string const& name, int heads)
             {
                 book_.heads[head] = name;
             }
-            persistUnlocked();
+            persist(lock);
             return true;
         }
     }
@@ -228,7 +230,7 @@ std::optional<std::string> LayoutBookStore::upsert(Layout layout)
     {
         return problem;
     }
-    std::lock_guard lock{mutex_};
+    std::unique_lock lock{mutex_};
     bool replaced = false;
     for (std::size_t i = 0; i < book_.layouts.size(); ++i)
     {
@@ -244,13 +246,13 @@ std::optional<std::string> LayoutBookStore::upsert(Layout layout)
         book_.layouts.push_back(layout);
         published_.push_back(std::make_shared<Layout const>(layout));
     }
-    persistUnlocked();
+    persist(lock);
     return std::nullopt;
 }
 
 std::optional<std::string> LayoutBookStore::erase(std::string const& name)
 {
-    std::lock_guard lock{mutex_};
+    std::unique_lock lock{mutex_};
     if (name == book_.active)
     {
         return std::string("cannot delete the active layout");
@@ -263,7 +265,7 @@ std::optional<std::string> LayoutBookStore::erase(std::string const& name)
             published_.erase(published_.begin() + static_cast<std::ptrdiff_t>(i));
             std::erase_if(book_.heads, [&](auto const& entry) { return entry.second == name; });
             std::erase_if(book_.startLayouts, [&](auto const& entry) { return entry.second == name; });
-            persistUnlocked();
+            persist(lock);
             return std::nullopt;
         }
     }
@@ -318,33 +320,28 @@ std::optional<std::string> LayoutBookStore::replaceJson(std::string const& body)
         }
         logInfo("layouts_migrated", {{"source", "import"}, {"layouts", names}});
     }
-    std::lock_guard lock{mutex_};
+    std::unique_lock lock{mutex_};
     book_ = std::move(parsed);
     published_.clear();
     for (auto const& layout : book_.layouts)
     {
         published_.push_back(std::make_shared<Layout const>(layout));
     }
-    persistUnlocked();
+    persist(lock);
     return std::nullopt;
 }
 
-void LayoutBookStore::persistUnlocked()
+void LayoutBookStore::persist(std::unique_lock<std::mutex>& lock)
 {
     if (path_.empty())
     {
         return;
     }
+    auto const text = bookToJson(book_);
+    // The disk may be slow: the heads read the layouts under this lock.
+    lock.unlock();
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(path_).parent_path(), ec);
-    auto const tmp = path_ + ".tmp";
-    std::ofstream out(tmp, std::ios::trunc);
-    if (!out)
-    {
-        return;
-    }
-    out << bookToJson(book_);
-    out.close();
-    std::rename(tmp.c_str(), path_.c_str());
+    writeFileAtomic(path_, text);
 }
 } // namespace mv

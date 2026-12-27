@@ -4,6 +4,7 @@
 #include "util/logging.hpp"
 #include "media/timebase.hpp"
 #include "nmos/ids.hpp"
+#include "util/atomicfile.hpp"
 #include "util/jsonutil.hpp"
 #include "version.hpp"
 
@@ -15,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <variant>
 #include <vector>
@@ -265,6 +267,12 @@ HttpResponse Api::handle(HttpRequest const& request)
             response.headers.emplace_back("Access-Control-Allow-Origin", origin->second);
         }
         response.headers.emplace_back("Vary", "Origin");
+        return response;
+    }
+    if (path == "/widgets")
+    {
+        auto response = jsonResponse(405, "{\"error\":\"only GET\"}");
+        response.headers.emplace_back("Allow", "GET");
         return response;
     }
     if (path.rfind("/widget/", 0) == 0 && request.method == "GET")
@@ -807,21 +815,24 @@ HttpResponse Api::handle(HttpRequest const& request)
             }
             std::error_code ec;
             std::filesystem::create_directories(config_.stateDir, ec);
-            auto const path = std::filesystem::path(config_.stateDir) / "routes.json";
-            auto const tmp = path.string() + ".tmp";
-            std::ofstream out(tmp, std::ios::trunc);
-            if (!out)
-            {
-                return jsonResponse(500, "{\"error\":\"cannot write routes\"}");
-            }
-            out << routes->second.serialize();
-            out.close();
-            std::filesystem::rename(tmp, path, ec);
-            if (ec)
+            if (!writeFileAtomic((std::filesystem::path(config_.stateDir) / "routes.json").string(), routes->second.serialize()))
             {
                 return jsonResponse(500, "{\"error\":\"cannot write routes\"}");
             }
             routesRestart = true;
+        }
+        // Pictures are not in the document: name the ones the layouts show and this multiviewer does not have.
+        std::set<std::string> missing;
+        for (auto const& name : images_ != nullptr ? layouts_.names() : std::vector<std::string>{})
+        {
+            auto const layout = layouts_.layout(name);
+            for (auto const& tile : layout ? layout->tiles : std::vector<Tile>{})
+            {
+                if (tile.content == TileContent::Image && tile.imageUrl.empty() && !tile.imageFile.empty() && !images_->read(tile.imageFile))
+                {
+                    missing.insert(tile.imageFile);
+                }
+            }
         }
         std::ostringstream out;
         out << "{\"ok\":true,\"secrets\":false,\"routes_restart\":" << (routesRestart ? "true" : "false") << ",\"skipped\":[";
@@ -833,6 +844,11 @@ HttpResponse Api::handle(HttpRequest const& request)
         for (std::size_t i = 0; i < moved.size(); ++i)
         {
             out << (i != 0 ? "," : "") << moved[i];
+        }
+        out << "],\"missing_images\":[";
+        for (auto it = missing.begin(); it != missing.end(); ++it)
+        {
+            out << (it != missing.begin() ? "," : "") << quote(*it);
         }
         out << "]}";
         return jsonResponse(200, out.str());
@@ -857,12 +873,20 @@ HttpResponse Api::handle(HttpRequest const& request)
     {
         auto const age = taiNowNs() - runtime_.heartbeatNs();
         bool const beating = runtime_.heartbeatNs() != 0 && age < 5000000000ull;
-        bool const nmosOk = !config_.nmosEnable || config_.nmosRegistryAddress.empty() || runtime_.nmosUp();
-        if (beating && nmosOk)
+        auto const outputs = runtime_.outputs();
+        bool const flowsOk = std::all_of(outputs.begin(), outputs.end(), [](OutputView const& output) { return output.flowsOpen; });
+        // Registered once since the start is enough: a registry that is lost later must not take the UI
+        // away while media goes on. `nmos_registered` (and the metric nmos_registry_up) shows it.
+        bool const useRegistry = config_.nmosEnable && !config_.nmosRegistryAddress.empty();
+        bool const nmosOk = !useRegistry || runtime_.nmosWasUp();
+        auto const details = std::string(",\"timing_trusted\":") + (runtime_.timingTrusted() ? "true" : "false") +
+                             (useRegistry ? std::string(",\"nmos_registered\":") + (runtime_.nmosUp() ? "true" : "false") : std::string{});
+        if (beating && flowsOk && nmosOk)
         {
-            return jsonResponse(200, "{\"status\":\"ready\"}");
+            return jsonResponse(200, "{\"status\":\"ready\"" + details + "}");
         }
-        return jsonResponse(503, std::string("{\"beating\":") + (beating ? "true" : "false") + ",\"nmos\":" + (nmosOk ? "true" : "false") + "}");
+        return jsonResponse(503, std::string("{\"beating\":") + (beating ? "true" : "false") + ",\"output_flows\":" + (flowsOk ? "true" : "false") +
+                                     ",\"nmos\":" + (nmosOk ? "true" : "false") + details + "}");
     }
     if (path == "/statusz")
     {
