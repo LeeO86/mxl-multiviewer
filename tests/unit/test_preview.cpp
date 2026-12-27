@@ -102,11 +102,11 @@ TEST_CASE("preview settings: defaults, precedence and validation")
     CHECK(defaults.mediamtxHlsPort == 8788);
     CHECK(defaults.mediamtxIcePort == 8389);
     // Environment beats the file.
-    auto const layered = loadConfig(base({{"MV_PREVIEW_MODE", "WebRTC"}}), {{"MV_PREVIEW_MODE", "jpeg"}, {"PREVIEW_PATH_PREFIX", "/test-all/mv1/"}});
+    auto const layered = loadConfig(base({{"MV_PREVIEW_MODE", "WebRTC"}}), {{"MV_PREVIEW_MODE", "jpeg"}, {"PREVIEW_PATH_PREFIX", "/show/mv1/"}});
     CHECK(layered.previewMode == "webrtc");
-    CHECK(layered.previewPathPrefix == "test-all/mv1");
+    CHECK(layered.previewPathPrefix == "show/mv1");
     CHECK_THROWS_AS(loadConfig(base({{"MV_PREVIEW_MODE", "both"}}), {}), ConfigError);
-    CHECK(loadConfig(base({{"PREVIEW_PUBLISH_URL", "RTSP://mediamtx.mxl-platform.svc:8554/"}}), {}).previewPublishUrl == "rtsp://mediamtx.mxl-platform.svc:8554");
+    CHECK(loadConfig(base({{"PREVIEW_PUBLISH_URL", "RTSP://mediamtx.example.svc:8554/"}}), {}).previewPublishUrl == "rtsp://mediamtx.example.svc:8554");
     CHECK_THROWS_AS(loadConfig(base({{"PREVIEW_PUBLISH_URL", "http://host:8554"}}), {}), ConfigError);
     CHECK_THROWS_AS(loadConfig(base({{"PREVIEW_PUBLISH_URL", "rtsp://user:pw@host:8554"}}), {}), ConfigError);
     CHECK_THROWS_AS(loadConfig(base({{"PREVIEW_PUBLISH_URL", "rtsp://host:8554/path"}}), {}), ConfigError);

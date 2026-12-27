@@ -127,7 +127,7 @@ Same host, GPU 2, image built from this branch, CUDA backend. Four heads, no inp
 
 ## Lab run 2026-10-13: alarms on the GPU (1.4.2)
 
-8 × 1080p50 inputs (4 test player outputs, moving; 4 flat writers, one black), layout 3x3, CUDA backend on an A16, multiviewer pinned to 8 CPUs of a Xeon Gold 6136, 30 s after 20 s warm-up (`~/mxl-lab/bin/mv2-bench`):
+8 × 1080p50 inputs (4 test player outputs, moving; 4 flat writers, one black), layout 3x3, CUDA backend on an A16, multiviewer pinned to 8 CPUs of a Xeon Gold 6136, 30 s after 20 s warm-up:
 
 | Image | Process CPU | Reader threads | Output frames, late, missed | Alarms |
 | --- | --- | --- | --- | --- |

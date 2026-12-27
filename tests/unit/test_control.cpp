@@ -59,7 +59,7 @@ TEST_CASE("tsl 5.0 display message and dle stuffing")
 
 TEST_CASE("tsl 5.0 keeps lh, rh and text tally apart and decodes utf-16 labels")
 {
-    // As the platform's tally calculator sends it: screen 0, UTF-16LE, display n-1 for input n.
+    // As a tally calculator sends it: screen 0, UTF-16LE, display n-1 for input n.
     std::vector<std::uint8_t> body;
     put16(body, 0);
     body.push_back(0);

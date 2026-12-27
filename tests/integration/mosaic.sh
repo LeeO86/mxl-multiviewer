@@ -228,7 +228,7 @@ if [[ "$PIXEL2" != "200" ]]; then
   exit 1
 fi
 
-# TSL 5.0 as the platform's tally calculator sends it: UDP, screen 0, display 0 = input 1,
+# TSL 5.0 as a tally calculator sends it: UDP, screen 0, display 0 = input 1,
 # UTF-16LE label. LH red, RH green, text amber. Tile a follows the layout's tally_text (on),
 # tile b turns it off. 192x108: 16 px caption band from y=92, 8 px lamps at y=96.
 curl -sf -X PUT -H 'Content-Type: application/json' \

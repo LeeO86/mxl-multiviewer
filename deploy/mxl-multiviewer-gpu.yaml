@@ -21,7 +21,7 @@ data:
   NMOS_DNS_SD: "false"
   NMOS_SEED: example-multiviewer
   NMOS_LABEL: multiviewer
-  NMOS_TAGS: '{"urn:x-srf:production":["example"],"urn:x-srf:function":["multiviewer"]}'
+  NMOS_TAGS: '{"urn:x-example:production":["example"],"urn:x-example:function":["multiviewer"]}'
   NMOS_REGISTRY_ADDRESS: nmos-registry.nmos.svc
   NMOS_REGISTRY_PORT: "3210"
   NMOS_PORT: "3262"
