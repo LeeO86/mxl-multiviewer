@@ -2,7 +2,7 @@
 
 Status: v1.0 (implementation follows this document)
 Repository: `LeeO86/mxl-multiviewer`
-Sibling projects this spec aligns with: `LeeO86/mxl-decklink`, `LeeO86/mxl-fabrics-agent`, `LeeO86/mxl-webrtc-monitor`, and the platform meta repo `mxl-poc-platform`
+Sibling projects this spec aligns with: `LeeO86/mxl-decklink`, `LeeO86/mxl-fabrics-agent`, and `LeeO86/mxl-webrtc-monitor`
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119.
 
@@ -12,7 +12,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119
 
 ## 1. Purpose and scope
 
-`mxl-multiviewer` is a media function that composites up to 32 MXL inputs into one or more uncompressed MXL outputs. Each input is a real NMOS receiver, so `mxl-fabrics-agent` replicates a remote flow when the receiver subscribes to it. The output is an NMOS sender. A controller (the Qvest NMOS crosspoint) routes senders to the multiviewer with ordinary IS-05. The multiviewer output can be routed to `mxl-decklink` for an SDI monitor wall or to `mxl-webrtc-monitor` for a browser.
+`mxl-multiviewer` is a media function that composites up to 32 MXL inputs into one or more uncompressed MXL outputs. Each input is a real NMOS receiver, so `mxl-fabrics-agent` replicates a remote flow when the receiver subscribes to it. The output is an NMOS sender. A controller (an NMOS crosspoint) routes senders to the multiviewer with ordinary IS-05. The multiviewer output can be routed to `mxl-decklink` for an SDI monitor wall or to `mxl-webrtc-monitor` for a browser.
 
 The outputs are uncompressed. Browsers get a low-rate preview only: a JPEG of each head, or (`MV_PREVIEW_MODE=webrtc`, since 1.4.0) one H.264 stream of all heads over WebRTC (§8.4).
 
@@ -108,7 +108,7 @@ Repository layout mirrors the siblings: `.github/workflows`, `cmake`, `deploy`, 
 | Video flow head h | `.../out/<h>/video/flow/<format-token>` |
 | Audio source / sender / flow | `.../out/<h>/audio/...` with channel count in the flow token |
 
-A raster or rate change changes the flow token, which mints a new flow id. The sender's flow id and active `mxl_flow_id` are updated. The crosspoint follows the sender.
+A raster or rate change changes the flow token, which mints a new flow id. On IS-04 the new flow takes the place of the old one, the source gets the new rate and the sender the new `flow_id`; on IS-05 the sender's active and staged `mxl_flow_id` and its constraints name the new flow. A receiver that was connected to the old flow id has to be connected again.
 
 ### 4.2 IS-05 behaviour
 
@@ -118,6 +118,7 @@ A raster or rate change changes the flow token, which mints a new flow id. The s
 - Each activation is written to `<MV_STATE_DIR>/routes.json`. The next start restores those routes into the readers before the first frame. The restored route is also written into the receiver's IS-05 active and staged documents (`master_enable`, `sender_id`, `mxl_domain_id`, `mxl_flow_id`) and its IS-04 subscription, so a controller sees the connection the reader follows.
 - On every activation the IS-04 receiver `subscription` (`sender_id`, `active`) is updated.
 - Senders' active transport params carry this process's output domain id and the current flow id. `master_enable` is true while the head is writing.
+- A PATCH with `auto` on a sender resolves to the domain and flow it writes. A receiver's IS-04 `subscription.active` is its `master_enable`, also without a `sender_id`.
 - Output receivers are not exposed. Inputs are not senders.
 
 ### 4.3 Sender label lookup
@@ -334,7 +335,7 @@ After the hold time the tile is limited-range black with the text `NO SIGNAL` an
 - Each input keeps the LH, RH, and text tally and the text of its last display message. The drawing (§6.2): left lamp LH, right lamp RH, border the text tally if it is not off, otherwise RH if not off, otherwise LH; the text tally colours the UMD background of tiles with `tally_text`. One display index applies to every tile on every head that shows that input.
 - Display index maps to inputs through `TSL_MAP` (`0:1,1:2` means display 0 → input 1). Empty map means display `i` → input `i+1`. `TSL_SCREEN` default −1 accepts every screen; otherwise only that screen index is applied.
 - `TSL_V31=true` also parses 18-byte TSL 3.1 datagrams on the UDP port: address in byte 0 bits 0–6, byte 1 bit 0 red, bit 1 green, bit 2 amber (both red and green without amber is shown as amber), bytes 2–17 ASCII text. That one tally sets LH, RH, and text tally alike. The same index map applies.
-- On the platform the tally calculator sends TSL 5.0 over UDP to the multiviewer's Service (8910/udp): `SCREEN` 0, every change plus a refresh each second, UTF-16 labels, `INDEX` n−1 for input n (empty `TSL_MAP`).
+- A tally calculator typically sends TSL 5.0 over UDP (8910/udp): `SCREEN` 0, every change plus a refresh each second, UTF-16 labels, `INDEX` n−1 for input n (empty `TSL_MAP`).
 
 ---
 
@@ -387,9 +388,9 @@ Each head in `GET /api/v1/outputs` (and the WebSocket) carries `start_layout` (i
 On `WEB_PORT` (default 8110):
 
 - `/livez` — 200 while the heartbeat is younger than 5 s.
-- `/readyz` — 200 when the composer heartbeat is fresh and, if `NMOS_ENABLE=true` and a registry address is set, the Query API currently returns the node. Otherwise 503 with a JSON reason. Inputs in `waiting` do not by themselves fail readiness: the wall is producing slates and the output flow exists.
+- `/readyz` — 200 when the composer heartbeat is fresh, the output flows of every head exist and, if `NMOS_ENABLE=true` and a registry address is set, the Query API has returned the node at least once since the start. Otherwise 503 with the reason: `beating`, `output_flows` and `nmos`, the one that is `false` is missing. A registry that is lost later does not change the status; the body then says `"nmos_registered": false` (only there when a registry is set) and `nmos_registry_up` is 0. `timing_trusted` is `false` when the kernel's TAI offset was not 37 s at the start (§11); it does not change the status either. Inputs in `waiting` do not by themselves fail readiness: the wall is producing slates and the output flow exists.
 - `/statusz` — 200, JSON snapshot: `inputs` (as `GET /api/v1/inputs`) and `preview` (§8.4).
-- `/metrics` — Prometheus text, prefix `mxl_multiviewer_`.
+- `/metrics` — Prometheus text, prefix `mxl_multiviewer_`, one `# TYPE` line per name.
 
 One poll thread serves all HTTP and WebSocket connections. Every socket is non-blocking and each connection has its own send queue, so no client can hold up another request (1.4.7). A WebSocket client that falls more than 1 MiB behind (plus a 256 KiB socket buffer) is closed, logged as `web_client_dropped` with its address and counted in `web_clients_dropped_total`; the web UI reconnects. A plain HTTP connection idle for 30 s is closed. WebSocket frames use the 64-bit length above 64 KiB.
 
@@ -400,7 +401,7 @@ One poll thread serves all HTTP and WebSocket connections. Every socket is non-b
 - **Mosaic.** One 1920×1080 canvas: with one head the head fills it; with 2–4 heads each head has a quarter, 960×540, tiled 2×2 in reading order. A raster that is not 16:9 keeps its aspect, centred in its quarter (even values); the rest is black. At every `MV_PREVIEW_FPS` tick of a head, its composed frame is scaled into its place by area average to 8-bit NV12: on the GPU in the compose path when the frame was composed there (one 0.8 MB download per head), on the CPU otherwise. Both backends run the same per-pixel code.
 - **Encode.** One thread copies the canvas at `MV_PREVIEW_FPS` and encodes it once: H.264 with NVENC (`h264_nvenc`, in the compositor's CUDA context on the CUDA backend), or with x264 only when NVENC cannot be opened (no GPU, no NVENC driver library); the fallback is logged (`preview_nvenc_unavailable`). 4 Mbit/s CBR, one-second GOP, no B-frames, BT.709 limited range.
 - **Tile map.** `GET /api/v1/preview/map` → `{"mode", "width": 1920, "height": 1080, "heads": [{"head", "x", "y", "w", "h"}]}`, from each head's current raster. The UI shows a head as the page's one WebRTC stream: a box of the region's aspect ratio with `overflow: hidden`, and in it a `<video>` stretched to the box, then scaled and translated with a CSS transform so only that region shows (every browser; 1.4.0 used `object-view-box`, which only Chromium-based browsers support).
-- **Preview contract** (platform §11.5 / D-185, as mxl-webrtc-monitor 1.3.0):
+- **Preview contract** (as mxl-webrtc-monitor 1.3.0):
   - `PREVIEW_PUBLISH_URL`: an `rtsp://` or `rtsps://` base without path or credentials. Set: **shared mode**, the stream is published there over RTSP/TCP and no MediaMTX is started. Empty: **own mode**, the process starts the image's MediaMTX (`mediamtx` from `PATH`) as a supervised child: config `<MV_STATE_DIR>/mediamtx.yml`, own process group, SIGTERM when the multiviewer dies, restart after an exit after 1 s doubling to 10 s (1 s again after 10 s of running), stopped on shutdown (SIGTERM, SIGKILL after 3 s). It ingests RTSP on `127.0.0.1:MEDIAMTX_RTSP_PORT` (TCP only) and serves WHEP on `MEDIAMTX_WHEP_PORT`, ICE on `MEDIAMTX_ICE_UDP_PORT` (UDP and TCP, `NMOS_HOST_ADDRESS` as the ICE host) and low-latency HLS on `MEDIAMTX_HLS_PORT`; its API and metrics are off.
   - `PREVIEW_PATH_PREFIX`: MediaMTX path segments (`[A-Za-z0-9._~-]`, joined by `/`, outer slashes dropped), default `mxl-multiviewer`. The stream is `<prefix>/heads`.
   - `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL`: the public bases the page plays from, `<base>/<prefix>/heads/whep` and `.../index.m3u8`. Empty: the own MediaMTX on `NMOS_HOST_ADDRESS` and its ports, with the host name replaced by the page's.
@@ -411,7 +412,7 @@ One poll thread serves all HTTP and WebSocket connections. Every socket is non-b
 
 ### 8.5 Widgets (1.4.0, operator screens)
 
-The contract is agreed with the platform's production designer; mxl-webrtc-monitor 1.3.0 is the reference.
+mxl-webrtc-monitor 1.3.0 is the reference for this contract.
 
 - `GET /widgets` answers `[{id, title, params, min_size: {w, h}, version}]`; `params` is a JSON schema of the widget's query parameters, `version` the multiviewer version. When the request's `Origin` is listed exactly in `WIDGET_FRAME_ANCESTORS` (or that list holds `*`), the answer carries `Access-Control-Allow-Origin` with it (GET only), so a designer page on that origin can read the list itself; host wildcards and scheme sources apply to framing only. Every answer has `Vary: Origin`.
 - `head`: `params` `head` (integer 1..`MV_OUTPUTS`, required), `min_size` 480×270. One head's preview, filling the frame: its WebRTC region or its JPEG, by `MV_PREVIEW_MODE`.
@@ -531,6 +532,7 @@ Prefix `mxl_multiviewer_`.
 | `alarms_total` | counter | `input`, `name` |
 | `tsl_messages_total` | counter | `transport` (`udp`/`tcp`) |
 | `nmos_registry_up` | gauge 0/1 | |
+| `timing_trusted` | gauge 0/1: the kernel's TAI offset was 37 s at the start (§11) | |
 | `web_clients_dropped_total` | counter: WebSocket clients closed because they fell more than 1 MiB behind (§8.3) | |
 | `nmos_activations_total` | counter | `input`, `kind` |
 | `preview_mode` | gauge 1 for the mode | `mode` (`jpeg`, `webrtc`) |
@@ -549,7 +551,7 @@ Histogram buckets for compose time: 1, 2, 5, 10, 20, 40, 80 ms.
 
 ## 11. Process lifecycle
 
-Startup: validate config (else 78) → create the state directory → own preview mode: write `mediamtx.yml` (else 75) and start MediaMTX → create the output domain (else 78 if the path is a mirror or cannot be created) → bind web, NMOS, and TSL (else 75) → restore routes → start readers and composers → register the node. A TCP or UDP port that cannot be bound exits 75. Card-level hardware does not apply.
+Startup: validate config (else 78) → check that `CLOCK_TAI − CLOCK_REALTIME` is 37 s (else log `timing_untrusted` and go on) → create the state directory → own preview mode: write `mediamtx.yml` (else 75) and start MediaMTX → create the output domain (else 78 if the path is a mirror or cannot be created) → bind web, NMOS, and TSL (else 75) → restore routes → start readers and composers → register the node. A TCP or UDP port that cannot be bound exits 75. Card-level hardware does not apply.
 
 The addresses this process announces are IP literals taken from `NMOS_HOST_ADDRESS`. The HTTP and NMOS sockets listen on the wildcard address; the announced host is separate. This process does not write SDP, ICE candidates, or SRT addresses.
 
@@ -562,7 +564,9 @@ SIGTERM and SIGINT, within `SHUTDOWN_TIMEOUT_S`: stop HTTP, stop the preview pub
 | 78 | invalid configuration (`EX_CONFIG`) |
 | 143 | SIGTERM or SIGINT, including a shutdown that exceeded `SHUTDOWN_TIMEOUT_S` |
 
-The container runs as uid/gid 1000.
+The container runs as uid/gid 1000. It also works with another uid, without Linux capabilities, with `no-new-privileges` and with a read-only root file system (writable: the MXL root, `MV_STATE_DIR` and `/tmp`).
+
+State files (`config.json`, `layouts.json`, `routes.json`, `images/`) are written to a temporary file, synced and renamed. When that fails (a full volume), the old file stays, `state_write_failed` is logged and the process goes on with the change in memory.
 
 ---
 
@@ -571,8 +575,9 @@ The container runs as uid/gid 1000.
 - Image `ghcr.io/leeo86/mxl-multiviewer`, public. Tags on `vX.Y.Z`: `X.Y.Z`, `X.Y`, `X`. Those version tags are not moved. Branch `main`: `nightly-dev` and `git-<sha>`. There is no `latest` tag. OCI labels include `org.opencontainers.image.source`, `org.opencontainers.image.revision` (the git commit), `org.opencontainers.image.licenses`, and `io.dmf.mxl.revision` (the MXL pin `218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7`). The runtime user is uid 1000. Root is not used. The image carries MediaMTX (`/usr/local/bin/mediamtx`, licence in `/usr/share/doc/mediamtx/`) and Ubuntu's FFmpeg libraries, and sets `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` so the NVIDIA container toolkit also injects the NVENC library.
 - CI: build MXL and nmos-cpp, build the project, unit tests, CPU integration tests (`mosaic.sh`, `preview.sh` with the MediaMTX 1.20.1 release binary), container build. The `ci.yaml` job does not install nvcc, so that binary is CPU-only. The container build compiles the CUDA compositor. A GPU is not required to build or to start the image.
 - `docker/docker-compose.demo.yaml`: registry stand-in, pattern writers, the multiviewer, and a note for attaching `mxl-webrtc-monitor` to the output flow. `docker/docker-compose.host.yaml`: host network, MXL root bind, ports 8110 and 3262/3263. `docker/docker-compose.gpu.yaml`: overlay that requests one NVIDIA GPU so the container toolkit injects the driver.
-- `deploy/mxl-multiviewer.yaml`: pod network, no `hostNetwork` and no `hostIPC`, uid 1000 with `supplementalGroups: [1000]`, MXL root `hostPath` at `/Volumes/mxl`, a writable `/config` volume, probes on `/livez` and `/readyz`, `terminationGracePeriodSeconds` greater than `SHUTDOWN_TIMEOUT_S`, and the standard environment names. `deploy/mxl-multiviewer-gpu.yaml` is that Deployment plus `runtimeClassName: nvidia` and `nvidia.com/gpu: 1`. The example `/config` volume is an emptyDir; a platform that must keep state across reschedule replaces it with a persistent volume. The image tag in those files is `1.0.0`.
+- `deploy/mxl-multiviewer.yaml`: pod network, no `hostNetwork` and no `hostIPC`, uid 1000 with `supplementalGroups: [1000]`, MXL root `hostPath` at `/Volumes/mxl`, a writable `/config` volume, probes on `/livez` and `/readyz`, `terminationGracePeriodSeconds` greater than `SHUTDOWN_TIMEOUT_S`, and the standard environment names. `deploy/mxl-multiviewer-gpu.yaml` is that Deployment plus `runtimeClassName: nvidia` and `nvidia.com/gpu: 1`. The example `/config` volume is an emptyDir; a deployment that must keep state across reschedule replaces it with a persistent volume. The image tag in those files is `1.0.0`.
 - `tests/nmos/amwa.sh`: runs the AMWA NMOS Testing tool suites IS-04-01, IS-05-01, and IS-05-02 against `NMOS_PORT`. Not part of the default CI job (the harness image is large and the suite is long). It is the supported way to run those tests.
+- Release: a tag `vX.Y.Z` must match the version in `CMakeLists.txt` and `src/version.hpp` and have a section in `CHANGELOG.md`. The workflow pushes the image (label `org.opencontainers.image.version`), never over an existing tag, and creates the GitHub release with that section, the image digest and the files of `deploy/`.
 
 ---
 
@@ -593,6 +598,7 @@ Measured on hardware, not in CI. Results are recorded in `docs/performance.md` w
 
 - Unit: layout validation and presets, tile geometry (fit, fill, even snap), v210 pack/unpack bit-exact including a short row and the v210a key plane, scaler against a bilinear reference (tolerance), a keyed tile over the canvas (key 0, 1023 and a mid key, golden pixels), PPM attack and 24 dB / 2.8 s decay, alarm debounce, freeze timing (a repeated-grain cadence and small motion are not frozen, a still picture is after `MV_FREEZE_MS`), TSL 5.0 including DLE stuffing, the three tally fields and UTF-16 labels, and a TSL 3.1 datagram, tally lamps, border, and `tally_text` in the overlay, alarm labels and border, caption alignment, bars beside the picture, the tile rectangle as the boundary (every caption and bar position and strip with fit and fill keeps the picture inside the tile, and the overlay draws nothing outside it), the migration of the 1.3.0 caption and bar positions, image tiles (type by magic bytes and Content-Type, limits before decoding, GIF frames, scaling, fetch with timeout and size cap, the worker that keeps fetching off the render path, the images API), start layouts, the time zone of local clocks, config precedence and exit-78 validation, UUIDv5 ids, domain scan with a mirror domain and unknown JSON fields, TAI index rounding against the MXL test vectors.
 - Integration (CI, CPU, real MXL in a temp root): pattern writers; registry stand-in; a persisted route is restored and is the receiver's IS-05 active state; `/readyz` becomes 200; IS-05 activation of a missing flow → `waiting` → writer starts → `running`; output `flow_def.json` matches the raster; sampled pixels carry the tile colours; a layout switch does not reset the flow id and applies on a later frame; a TSL 5.0 datagram puts the LH and RH lamps and the text tally background on the output and its fields into `GET /api/v1/inputs`; an uploaded PNG on an image tile and an input tile with a caption strip and a bar strip (the picture placed in the rest) are on the output; v210a tiles with key 0, 1023 and 512 over a picture and over the background (`keyed.sh`); `/metrics` exposes `mxl_multiviewer_output_frames_total`; `GET /api/v1/config/export` returns the document; SIGTERM exits 143, the Query API no longer has the node, and `MXL_CLEANUP_ON_EXIT=true` removes the output domain.
+- Readiness and NMOS state (`tests/integration/nmos_state.py`, CI): `/readyz` without a registry, registered, registry lost and back empty; IS-04, IS-05 and the flow on disk after a format change; `auto` on senders; the same ids after a restart.
 - Preview (1.4.0): unit tests for the preview settings (precedence, validation, mode selection, never both), the tile map, the NV12 scaler and the mosaic, `/api/v1/info`, `/statusz`, `/widgets` (JSON and CORS), the widget pages (parameters, CSP, no `X-Frame-Options`), the MediaMTX config and the child supervisor. `tests/integration/preview.sh` (CI, CPU, x264): JPEG mode publishes nothing and starts no MediaMTX; own mode publishes `<prefix>/heads` to the built-in MediaMTX (RTSP DESCRIBE and HLS), refuses `/preview.jpg`, serves the map, `/widgets` with CORS and the widget page with its CSP, publishes again after that MediaMTX is killed and restarted by the supervisor (1.4.1), and stops MediaMTX on SIGTERM; shared mode publishes to a separate MediaMTX, starts none, and goes `error` and back to `publishing` when that MediaMTX stops and starts.
 - NMOS: `tests/nmos/amwa.sh`.
 - Hardware: §13, not in CI.

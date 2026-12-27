@@ -1,6 +1,6 @@
 # mxl-multiviewer
 
-Broadcast multiviewer for the MXL proof-of-concept platform. It composites up to 32 NMOS inputs into one uncompressed `video/v210` MXL output (and an optional `audio/float32` follow), timed from TAI rather than a media-framework clock.
+Broadcast multiviewer for MXL. It composites up to 32 NMOS inputs into one uncompressed `video/v210` MXL output (and an optional `audio/float32` follow), timed from TAI rather than a media-framework clock.
 
 Part of [mxl-stack](https://github.com/LeeO86/mxl-stack), a collection of open-source MXL media functions with Docker Compose and Kubernetes examples.
 
@@ -27,11 +27,11 @@ cmake --build build -j
 docker build -f docker/Dockerfile .
 ```
 
-Image `ghcr.io/leeo86/mxl-multiviewer`. A `vX.Y.Z` tag publishes `X.Y.Z`, `X.Y`, and `X` and those tags are not moved. `main` publishes `nightly-dev` and `git-<sha>`. There is no `latest` tag. Labels include `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `org.opencontainers.image.licenses`, and `io.dmf.mxl.revision` (the MXL pin). The process runs as uid 1000.
+Image `ghcr.io/leeo86/mxl-multiviewer`. A `vX.Y.Z` tag publishes `X.Y.Z`, `X.Y`, and `X` and those tags are not moved. `main` publishes `nightly-dev` and `git-<sha>`. There is no `latest` tag. Labels include `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `org.opencontainers.image.version`, `org.opencontainers.image.licenses`, and `io.dmf.mxl.revision` (the MXL pin). A version tag also creates the GitHub release: the section of `CHANGELOG.md`, the image digest and the deploy files. The tag must match the version in `CMakeLists.txt` and `src/version.hpp`, and an image tag that exists is not pushed again. The process runs as uid 1000.
 
 ## Run
 
-On the platform the pod network is enough. Mount the MXL root read-write (this process creates its own output domain and reads every other domain, including fabrics mirrors) and a writable `/config`. uid/gid 1000, `supplementalGroups: [1000]`, no `hostIPC`.
+In Kubernetes the pod network is enough. Mount the MXL root read-write (this process creates its own output domain and reads every other domain, including fabrics mirrors) and a writable `/config`. uid/gid 1000, `supplementalGroups: [1000]`, no `hostIPC`.
 
 ```bash
 MXL_DOMAIN_SCAN_PATH=/Volumes/mxl \
@@ -45,7 +45,7 @@ NMOS_ENABLE=true \
 ./build/mxl-multiviewer
 ```
 
-`MXL_OUTPUT_DOMAIN_DIR` and `MXL_OUTPUT_DOMAIN_ID` are aliases of `MV_OUTPUT_DOMAIN_DIR` and `MV_OUTPUT_DOMAIN_ID`. A deployed config that still sets the `MV_` names keeps working. `NMOS_HOST_ADDRESS` is the address in the node `href`, `api.endpoints[].host`, and IS-05 control hrefs. The platform sets it to the pod IP. When it is unset the process uses the first non-loopback IPv4. `HOST_ID` is only a label and seed.
+`MXL_OUTPUT_DOMAIN_DIR` and `MXL_OUTPUT_DOMAIN_ID` are aliases of `MV_OUTPUT_DOMAIN_DIR` and `MV_OUTPUT_DOMAIN_ID`. A deployed config that still sets the `MV_` names keeps working. `NMOS_HOST_ADDRESS` is the address in the node `href`, `api.endpoints[].host`, and IS-05 control hrefs. In Kubernetes set it to the pod IP. When it is unset the process uses the first non-loopback IPv4. `HOST_ID` is only a label and seed.
 
 ### Ports
 
@@ -93,11 +93,11 @@ The MediaMTX ports are only open with `MV_PREVIEW_MODE=webrtc` and no `PREVIEW_P
 | GET | `/readyz` |
 | GET | `/metrics` |
 
-`GET /api/v1/config/export` returns one JSON document (`version`, `secrets`, `settings`, `layouts`, `routes`). This process has no secrets, so `secrets` is false and nothing is left out. `POST /api/v1/config/import` restores that document. Settings set by the environment are skipped (listed in `skipped`). Routes in the file apply on the next start.
+`GET /api/v1/config/export` returns one JSON document (`version`, `secrets`, `settings`, `layouts`, `routes`). This process has no secrets, so `secrets` is false and nothing is left out. `POST /api/v1/config/import` restores that document. Settings set by the environment are skipped (listed in `skipped`). Layouts are replaced, and routes in the file apply on the next start. An import is not refused while the output is on air. Uploaded pictures are not part of the document; the answer lists those that the layouts use and that are not here in `missing_images`.
 
 `GET /api/v1/alarms` lists the active alarms with `severity` (`red` or `amber`) and `since` (Unix milliseconds). `GET /api/v1/inputs` (and the WebSocket and `/statusz`) carry per channel `ppm_dbfs`, `hold_dbfs`, `rms_dbfs`, and `clip`, and per input the TSL state: `tsl_lh`, `tsl_rh`, `tsl_text_tally` (0 off, 1 red, 2 green, 3 amber), `tally` (the border colour), and `tsl_text` (the label). Each output in `GET /api/v1/outputs` has `start_layout` and `start_layout_env` (a start layout the environment sets); `PUT /api/v1/outputs/{h}` takes `start_layout` (a layout name, or `null` to clear it). `GET /api/v1/info` also has `label`, `grid`, `preview_fps`, `preview_mode`, `preview` (WHEP and HLS URLs of the WebRTC preview), `hold_ms`, `timezone`, and `utc_offset_s`. Layout names in paths are percent-encoded (`2+8` is `2%2B8`).
 
-`/readyz` is 200 when the composer heartbeat is fresh and, if a registry address is set, the Query API currently lists the node. `/metrics` is Prometheus text with the prefix `mxl_multiviewer_`.
+`/readyz` is 200 when the composer runs, the output flows exist and, if a registry address is set, the node has been registered once since the start. A registry that is lost later does not change that; the body then says `"nmos_registered":false` and `mxl_multiviewer_nmos_registry_up` is 0. It does not wait for inputs. `timing_trusted` is `false` (also `mxl_multiviewer_timing_trusted` 0, log `timing_untrusted`) when the host's kernel does not have the TAI offset of 37 s. `/metrics` is Prometheus text with the prefix `mxl_multiviewer_`.
 
 The web server never waits for a client: each connection has its own send queue. The WebSocket sends the UI status at most 10 times a second; a browser that falls more than 1 MiB behind is closed (log `web_client_dropped`, metric `mxl_multiviewer_web_clients_dropped_total`) and the UI reconnects.
 
@@ -193,7 +193,7 @@ docker run --gpus all --network host \
   ghcr.io/leeo86/mxl-multiviewer:1.4.7
 ```
 
-The image sets `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` (video: NVENC for the WebRTC preview); a deployment that overrides it must keep `video`. `--network host` is the single-machine form. The platform Deployment uses the pod network and sets `NMOS_HOST_ADDRESS` from the pod IP.
+The image sets `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` (video: NVENC for the WebRTC preview); a deployment that overrides it must keep `video`. `--network host` is the single-machine form. The Kubernetes Deployment uses the pod network and sets `NMOS_HOST_ADDRESS` from the pod IP.
 
 `docker/docker-compose.gpu.yaml` is the Compose form of that (`--gpus` via a device reservation). `deploy/mxl-multiviewer-gpu.yaml` is the Kubernetes form (`runtimeClassName: nvidia`, `nvidia.com/gpu: 1`). `deploy/mxl-multiviewer.yaml` does not request a GPU; `auto` stays on CPU. `MV_BACKEND=cuda` with no device exits 75. `MV_BACKEND=cuda` on a binary built without nvcc (the CI job, not the image) exits 78.
 
@@ -207,7 +207,7 @@ Open `http://<host>:8110/`. The tabs keep their place in the address (`#layout`)
 - **Alarms**: active alarms with severity and since when.
 - **Settings**: every setting with its origin (ENV, FILE, DEFAULT); environment values are read-only, saved values go into the configuration file and apply at the next start. Export as JSON or `KEY=value` (download or copy), import an exported document.
 
-A head starts on (first match wins): `MV_OUT<h>_LAYOUT` or `MV_ACTIVE_LAYOUT` set in the environment; its start layout ("Use as start layout" in the layout editor, `PUT /api/v1/outputs/{h}` with `start_layout`, kept in `layouts.json`); the layout last chosen for it (Activate, or `PUT /api/v1/outputs/{h}` with `layout`); `MV_OUT<h>_LAYOUT` from the config file; the active layout of `layouts.json`. Otherwise `MV_ACTIVE_LAYOUT` only applies until that file exists. The platform sets neither, so the start layout chosen in the editor is what a restarted container shows. Built-in presets that a 1.1.x release saved unedited get the current preset defaults at the first start (the old file stays as `layouts.json.bak`).
+A head starts on (first match wins): `MV_OUT<h>_LAYOUT` or `MV_ACTIVE_LAYOUT` set in the environment; its start layout ("Use as start layout" in the layout editor, `PUT /api/v1/outputs/{h}` with `start_layout`, kept in `layouts.json`); the layout last chosen for it (Activate, or `PUT /api/v1/outputs/{h}` with `layout`); `MV_OUT<h>_LAYOUT` from the config file; the active layout of `layouts.json`. Otherwise `MV_ACTIVE_LAYOUT` only applies until that file exists. With neither set, the start layout chosen in the editor is what a restarted container shows. Built-in presets that a 1.1.x release saved unedited get the current preset defaults at the first start (the old file stays as `layouts.json.bak`).
 
 The overlay draws audio bars on input tiles (built-in presets have them on): a PPM scale from 0 to −60 dBFS (`audio_bar_scale: false` hides it), over the picture at its left or right edge or in the centre, or (`audio_bar_overlay: false`) in their own strip at the left or right of the tile, the picture narrower, a 2 s peak hold, and a clip light. Dim, crossed-out bars mean no audio is routed to that input. The freeze alarm rises when the picture has not changed for `MV_FREEZE_MS` (default 2 s); a source that repeats frames (25p in 50p, a browser source) is not frozen. Nothing of a tile is drawn outside its rectangle: the caption bar is at the top or bottom inside it (`umd_position`), over the picture or, with `umd_overlay: false`, in its own strip with the picture placed in the rest. With both strips the picture gets the tile less both, and fit or fill work on that. Layouts with the 1.3.0 values (`bottom-inside`, `top-outside`, `right-beside`, …) are still accepted and migrated; `top-outside` and `bottom-outside` now are strips inside the tile. After `MV_HOLD_MS` without a frame the tile shows `NO SIGNAL` (or `WAITING` while the flow is missing); an input without a video route shows `NOT ROUTED`.
 
@@ -256,7 +256,7 @@ TSL UMD 5.0 arrives on `TSL_UDP_PORT` and `TSL_TCP_PORT` (TSL 3.1 on UDP with `T
 
 The heads share one TSL input, so per head the choice comes from the layout the head shows: give a head its own layout (Save as) to turn text tally backgrounds on for it alone.
 
-On the platform the tally calculator sends TSL 5.0 to the Service on 8910/udp: screen 0, every change and a refresh each second, UTF-16 labels, index n−1 for input n.
+A tally calculator typically sends TSL 5.0 to 8910/udp: screen 0, every change and a refresh each second, UTF-16 labels, index n−1 for input n.
 
 ### Exit codes
 
@@ -267,15 +267,28 @@ On the platform the tally calculator sends TSL 5.0 to the Service on 8910/udp: s
 | 78 | invalid configuration |
 | 143 | SIGTERM or SIGINT, including a shutdown that ran past `SHUTDOWN_TIMEOUT_S` |
 
-### Platform
+### Kubernetes
 
 Image tiles show a picture from an http(s) URL or one uploaded in the layout editor (`PUT /api/v1/images/{name}`, kept in `<MV_STATE_DIR>/images/`): PNG, JPEG, GIF (animated GIFs play), or WebP, at most 8 MiB, 4096 × 4096 pixels, and 32 megapixels over all frames. The multiviewer fetches a URL itself (3 s to connect, 10 s in all, through `https_proxy`/`http_proxy` from its environment, certificates checked) on a worker thread, so a slow URL never holds up the output; a failed picture shows `NO IMAGE` with the reason and is tried again after 30 s. Image tiles are drawn over the video tiles.
 
-For the WebRTC preview the platform sets `MV_PREVIEW_MODE=webrtc`, `PREVIEW_PUBLISH_URL` (its shared MediaMTX), `PREVIEW_PATH_PREFIX` (unique per function, e.g. `<production>/<function>`), `PREVIEW_WHEP_URL` and `PREVIEW_HLS_URL` (the public bases of that MediaMTX), and `WIDGET_FRAME_ANCESTORS` (the designer and operator-screen origins). A GPU (CUDA backend) gets NVENC when the container toolkit injects the video capability, which the image asks for; without a GPU the CPU backend encodes with x264.
+For the WebRTC preview a deployment sets `MV_PREVIEW_MODE=webrtc`, `PREVIEW_PUBLISH_URL` (its shared MediaMTX), `PREVIEW_PATH_PREFIX` (unique per function, e.g. `<production>/<function>`), `PREVIEW_WHEP_URL` and `PREVIEW_HLS_URL` (the public bases of that MediaMTX), and `WIDGET_FRAME_ANCESTORS` (the designer and operator-screen origins). A GPU (CUDA backend) gets NVENC when the container toolkit injects the video capability, which the image asks for; without a GPU the CPU backend encodes with x264.
 
-Clock tiles with local time use `MV_TIMEZONE` (an IANA name such as `Europe/Zurich`), else the container's `TZ`, else UTC; the image has the zone database (`tzdata`). The platform sets `TZ=Europe/Zurich`. `GET /api/v1/info` reports the zone (`timezone`, `utc_offset_s`), and the layout editor draws local clocks in it.
+Clock tiles with local time use `MV_TIMEZONE` (an IANA name such as `Europe/Zurich`), else the container's `TZ`, else UTC; the image has the zone database (`tzdata`). `GET /api/v1/info` reports the zone (`timezone`, `utc_offset_s`), and the layout editor draws local clocks in it.
 
 `deploy/mxl-multiviewer.yaml` is the pod-network Deployment: MXL root hostPath `/Volumes/mxl`, writable `/config`, `NMOS_HOST_ADDRESS` from `status.podIP`, probes on `/livez` and `/readyz`, and `terminationGracePeriodSeconds` above `SHUTDOWN_TIMEOUT_S`. Set `MXL_CLEANUP_ON_EXIT=true` so production-down sees the output domain disappear. Replace the example emptyDir with a persistent volume when `/config` must survive a reschedule. The GPU file adds `runtimeClassName: nvidia` and one GPU; the process still starts on CPU when the device is missing and `MV_BACKEND=auto`.
+
+### What an instance writes and needs
+
+- **Flows**: per head one `video/v210` flow in the format of the head and, with `MV_AUDIO_CHANNELS` 2 or 16, one `audio/float32` flow at 48 kHz. The history is `MV_HISTORY_DURATION_NS` (200 ms). Shared memory at 200 ms and 50 fps, measured: 53 MiB per 1920×1080 head, 212 MiB per 3840×2160 head, 1 MiB per stereo flow. It counts towards the memory limit of the container.
+- **A change of `MV_OUTPUT_FORMAT` / `MV_OUT<h>_FORMAT` makes a new flow with a new id.** Connections to the old flow have to be made again.
+- **State** below `MV_STATE_DIR`: `config.json` (settings saved in the UI), `layouts.json`, `routes.json` (connections of the receivers) and `images/` (uploaded pictures). Back these up. `mediamtx.yml` is generated at each start.
+- **Labels** are fixed: `MV In <n> Video`, `MV In <n> Audio`, `MV Out <h> Video`, `MV Out <h> Audio`.
+- **Delay**: an input picture shows on the output at most `MV_INPUT_OFFSET_GRAINS` (default 2) plus 2 output frames after its TAI time, when it is there in time.
+- **GPU**: optional. With `MV_BACKEND=auto` the CPU does the work when there is no NVIDIA GPU; its limits are in `docs/performance.md`.
+- **Security**: it works with any uid that may write the MXL root and the state directory, with all capabilities dropped, `no-new-privileges` and a read-only root file system (`/tmp` needs a few MiB).
+- **Proxy**: only pictures from a URL are fetched, with `https_proxy`, `http_proxy` and `no_proxy` from the environment. Nothing needs the internet to start.
+
+[docs/contract-conformance.md](docs/contract-conformance.md) lists how this multiviewer meets the contract for MXL media functions.
 
 ## Tests
 
@@ -284,6 +297,7 @@ Clock tiles with local time use `MV_TIMEZONE` (an IANA name such as `Europe/Zuri
 MXL_LIB_DIR=/opt/mxl/lib tests/integration/mosaic.sh \
   build/mxl-multiviewer build/mxl-mv-writer build/mxl-mv-sample
 MXL_LIB_DIR=/opt/mxl/lib MEDIAMTX_BIN=/path/to/mediamtx tests/integration/preview.sh build/mxl-multiviewer
+LD_LIBRARY_PATH=/opt/mxl/lib tests/integration/nmos_state.py build/mxl-multiviewer
 tests/nmos/amwa.sh   # IS-04-01, IS-05-01, IS-05-02; needs Docker, not default CI
 ```
 
@@ -291,7 +305,7 @@ Hardware targets are in `docs/performance.md`. They have not been measured on an
 
 ## Deploy
 
-`docker/docker-compose.demo.yaml` is a registry stand-in, a pattern writer, and the multiviewer on one machine. `docker/docker-compose.host.yaml` is that machine with a host MXL root. `docker/docker-compose.gpu.yaml` adds one NVIDIA GPU on top of the host file. The platform shape is `deploy/mxl-multiviewer.yaml` (pod network). `deploy/mxl-multiviewer-gpu.yaml` adds `runtimeClassName: nvidia` and a `nvidia.com/gpu` limit.
+`docker/docker-compose.demo.yaml` is a registry stand-in, a pattern writer, and the multiviewer on one machine. `docker/docker-compose.host.yaml` is that machine with a host MXL root. `docker/docker-compose.gpu.yaml` adds one NVIDIA GPU on top of the host file. The Kubernetes shape is `deploy/mxl-multiviewer.yaml` (pod network). `deploy/mxl-multiviewer-gpu.yaml` adds `runtimeClassName: nvidia` and a `nvidia.com/gpu` limit.
 
 ## License
 
