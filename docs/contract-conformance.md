@@ -2,7 +2,7 @@
 
 How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap, or not applicable. § means `SPECIFICATION.md`. "Tested with the image" means by hand with the container image, not in CI. A SHOULD that is not met is a gap too, or is named with "SHOULD" in the text.
 
-136 met, 14 gaps, 39 not applicable.
+135 met, 15 gaps, 39 not applicable.
 
 | Id | Status | Evidence |
 | --- | --- | --- |
@@ -29,8 +29,8 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | MXL-8 | met | The flow id depends on the format; README says which settings change it. `tests/integration/nmos_state.py`. |
 | MXL-9 | met | `MV_HISTORY_DURATION_NS`, default 200 ms (the name: see CFG-6). |
 | MXL-10 | met | README "What an instance writes and needs". |
-| MXL-11 | met | 1 for video, 480 for audio, `src/mxlio/engine.cpp`. |
-| MXL-12 | met | `tests/integration/reopen.py`, 15 cases, video and audio back within 3 s. |
+| MXL-11 | gap | The hint of the audio flow is 480 samples, but each commit is one frame of the head: 960 samples at 50p, 1920 at 25p (`src/mxlio/engine.cpp`). Video is right (1). |
+| MXL-12 | met | `tests/integration/reopen.py`: 15 cases, the new picture and the new sound within 3 s; 7 of them also with `MV_HOLD_MS=5000`. |
 | MXL-13 | gap | Video grains are counted (`input_missing_grains_total`, `input_late_grains_total`, `input_resyncs_total`). Missing audio samples are heard as silence and are not counted. |
 | MXL-14 | met | `MV_INPUT_OFFSET_GRAINS`. |
 | MXL-15 | met | Commit in `docker/Dockerfile` and `.github/workflows/ci.yaml`. |
@@ -78,7 +78,7 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | NET-7 | gap | Works behind an HTTPS proxy under its own name, with `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL` set for the WebRTC preview (without them the page uses the ports of the built-in MediaMTX). SHOULD: the UI uses absolute paths and does not work under a sub-path. |
 | NET-8 | gap | SHOULD: a picture (at most 8 MiB) is sent in one request. |
 | HLT-1 | met | Only the heartbeat of the process counts. |
-| HLT-2 | met | `tests/integration/nmos_state.py`, `tests/unit/test_config.cpp` "readyz". |
+| HLT-2 | met | `tests/integration/nmos_state.py`, `tests/unit/test_config.cpp` "readyz". "Registered" means that the Query API has returned the node; after an unclean end this can still be the record of the old process, and `/readyz` is then 200 a moment early. |
 | HLT-3 | met | Inputs are not part of it. |
 | HLT-4 | met | `tests/integration/slow_client.sh`: 100 ms with a stalled client. Not measured under full GPU load. |
 | HLT-5 | not applicable | The start takes less than a second. |

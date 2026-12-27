@@ -41,7 +41,7 @@ jobs:
       - id: version
         name: Image version
         # A v* tag must match the version the binary reports, the CHANGELOG must have its section,
-        # and a release image is never pushed twice.
+        # the attached deploy files must name its image, and a release image is never pushed twice.
         env:
           IMAGE: ${{ steps.image.outputs.name }}
         run: |
@@ -54,6 +54,9 @@ jobs:
               exit 1
             fi
             grep -qxF "## ${tag}" CHANGELOG.md || { echo "::error file=CHANGELOG.md::no section '## ${tag}'"; exit 1; }
+            for file in deploy/mxl-multiviewer.yaml deploy/mxl-multiviewer-gpu.yaml; do
+              grep -qE "image: .*/mxl-multiviewer:${tag//./\\.}\$" "$file" || { echo "::error file=$file::the image is not version $tag"; exit 1; }
+            done
             if docker buildx imagetools inspect "${IMAGE}:${tag}" >/dev/null 2>&1; then
               echo "::error::${IMAGE}:${tag} already exists; a release tag is never moved (tag a new version instead)"
               exit 1

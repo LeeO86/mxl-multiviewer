@@ -27,7 +27,7 @@ cmake --build build -j
 docker build -f docker/Dockerfile .
 ```
 
-Image `ghcr.io/leeo86/mxl-multiviewer`. A `vX.Y.Z` tag publishes `X.Y.Z`, `X.Y`, and `X` and those tags are not moved. `main` publishes `nightly-dev` and `git-<sha>`. There is no `latest` tag. Labels include `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `org.opencontainers.image.version`, `org.opencontainers.image.licenses`, and `io.dmf.mxl.revision` (the MXL pin). A version tag also creates the GitHub release: the section of `CHANGELOG.md`, the image digest and the deploy files. The tag must match the version in `CMakeLists.txt` and `src/version.hpp`, and an image tag that exists is not pushed again. The process runs as uid 1000.
+Image `ghcr.io/leeo86/mxl-multiviewer`. A `vX.Y.Z` tag publishes `X.Y.Z`, `X.Y`, and `X` and those tags are not moved. `main` publishes `nightly-dev` and `git-<sha>`. There is no `latest` tag. Labels include `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `org.opencontainers.image.version`, `org.opencontainers.image.licenses`, and `io.dmf.mxl.revision` (the MXL pin). A version tag also creates the GitHub release: the section of `CHANGELOG.md`, the image digest and the deploy files. The tag must match the version in `CMakeLists.txt`, `src/version.hpp` and the image in the deploy files, and an image tag that exists is not pushed again. The process runs as uid 1000.
 
 ## Run
 

@@ -11,7 +11,6 @@ ids come back after a restart.
 
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -183,7 +182,7 @@ def main():
         if failed:
             with open(work + "/mv.log") as text:
                 print("".join(text.readlines()[-20:]), file=sys.stderr)
-        shutil.rmtree(work, ignore_errors=True)
+        print("test files left in " + work)
     if failed:
         print(f"failed: {len(failed)}")
         return 1
