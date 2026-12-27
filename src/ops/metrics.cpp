@@ -77,13 +77,32 @@ std::string Metrics::render() const
 {
     std::lock_guard lock{mutex_};
     std::ostringstream out;
+    // The stream's default of 6 digits rounded counters above a million (a head's frames after 6 hours).
+    out.precision(15);
+    // One `# TYPE` line before the first series of a name. The map sorts `name_x` before `name{`, so a
+    // name's series can be apart: they are grouped first, as the text format asks for.
+    std::map<std::string, std::vector<std::pair<std::string, Series>>> families;
     for (auto const& [name, series] : series_)
     {
-        out << "mxl_multiviewer_" << name << ' ' << series.value << '\n';
+        families[name.substr(0, name.find('{'))].emplace_back(name, series);
     }
+    for (auto const& [family, members] : families)
+    {
+        out << "# TYPE mxl_multiviewer_" << family << (family.ends_with("_total") ? " counter\n" : " gauge\n");
+        for (auto const& [name, series] : members)
+        {
+            out << "mxl_multiviewer_" << name << ' ' << series.value << '\n';
+        }
+    }
+    std::string lastFamily;
     for (auto const& [name, hist] : histograms_)
     {
         auto const base = name.substr(0, name.find('{'));
+        if (base != lastFamily)
+        {
+            out << "# TYPE mxl_multiviewer_" << base << " histogram\n";
+            lastFamily = base;
+        }
         auto const labels = name.find('{') == std::string::npos ? std::string{} : name.substr(name.find('{'));
         std::uint64_t cumulative = 0;
         for (std::size_t i = 0; i < bounds_.size(); ++i)
@@ -103,6 +122,7 @@ std::string Metrics::render() const
             }
             out << "} " << hist.buckets[i] << '\n';
         }
+        out << "mxl_multiviewer_" << base << "_bucket{le=\"+Inf\"" << (labels.empty() ? "" : "," + labels.substr(1, labels.size() - 2)) << "} " << hist.count << '\n';
         out << "mxl_multiviewer_" << base << "_sum" << labels << ' ' << hist.sum << '\n';
         out << "mxl_multiviewer_" << base << "_count" << labels << ' ' << hist.count << '\n';
     }
