@@ -2,17 +2,18 @@
 
 ## [Unreleased]
 
-An input stayed on NO SIGNAL for ever after its flow was replaced, in three cases.
+An input stayed on NO SIGNAL for ever after its flow was replaced, in four cases.
 
 - The last grain of the old flow was invalid (a sender that lost its own input, or a mirror with a gap): the multiviewer read that grain again and again and never noticed the new flow.
 - The new flow had a lower grain rate (for example 50p to 25p): it waited for a grain number that only the old flow would have reached.
 - A re-route to another domain whose directory name is the beginning of the current one (`mv10` to `mv1`): it looked for the flow in the old directory (`flow_not_found`).
+- The source moved from an origin to its mirror (or back) while both directories with the same domain id were on the host: the files of the dead flow stay on disk, and the multiviewer kept reading them. After 1 s without new data it now looks for another directory with this id whose flow is alive, and takes it (log `input_flow_moved`).
 - In the first two cases an unchanged IS-05 activation did not help. Now the new flow is opened at once.
 - The sound of a replaced flow came back only after `MV_HOLD_MS` (about 1 s with the default, 5 s with `MV_HOLD_MS=5000`), and the meter stood still until then. The new audio flow is now opened after about 0.2 s, whatever the hold time.
 - A source that comes back after a long time is shown within 3 s (the longest pause between two tries is 2 s, was 5 s).
-- When a mirror carries the domain id of its origin, the domain that holds the routed flow is used, then the original.
+- When a mirror carries the domain id of its origin, the domain that holds the routed flow is used, then the one where the flow is alive, then the original.
 - New metrics: `mxl_multiviewer_input_missing_grains_total{input}` (skipped or invalid grains) and `mxl_multiviewer_input_flow_reopens_total{input,kind}` (the flow was replaced and opened again; log `input_flow_recreated`).
-- New `tests/integration/reopen.py` (CI): 15 cases for video and audio, 7 of them again with `MV_HOLD_MS=5000`. The new source has another picture and another audio level, and both must be there within 3 s. 1.4.7 fails the cases above, this version passes all.
+- New `tests/integration/reopen.py` (CI): 19 cases for video and audio, 9 of them again with `MV_HOLD_MS=5000`. The new source has another picture and another audio level, and both must be there within 3 s. 1.4.7 fails the cases above, this version passes all.
 
 ## 1.4.7
 

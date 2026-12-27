@@ -55,6 +55,8 @@ namespace
 constexpr std::uint64_t kGrainWaitNs = 50'000'000;
 // The longest pause between two tries to open a missing domain or flow (the first is 250 ms).
 constexpr int kMaxBackoffMs = 2000;
+// Without new data for this long, look for another copy of the flow, this often.
+constexpr auto kLookForCopy = std::chrono::seconds(1);
 
 struct Route
 {
@@ -239,6 +241,48 @@ Rgba tallyRgba(int tally)
         return {255, 255, 255, 255};
     }
 }
+
+// The files of a dead flow stay on disk, so "the directory exists" does not say that the flow is alive. When a
+// source moves between hosts, a mirror and its origin with the same domain id can both be here. Returns the flow
+// directory of another copy of this flow whose newest grain or sample is less than 500 ms old, or "".
+std::string findLiveCopy(std::string const& root, std::string const& domainId, std::string const& flowId, std::string const& currentDomain)
+{
+    std::string live;
+    for (auto const& domain : scanDomains(root))
+    {
+        auto const flow = flowDir(domain.path, flowId);
+        std::error_code ec;
+        if (!live.empty() || domain.id != domainId || domain.path == currentDomain || !std::filesystem::exists(flow, ec))
+        {
+            continue;
+        }
+        auto* instance = mxlCreateInstance(domain.path.c_str(), nullptr);
+        if (instance == nullptr)
+        {
+            continue;
+        }
+        mxlFlowReader reader = nullptr;
+        mxlFlowInfo info{};
+        if (mxlCreateFlowReader(instance, flowId.c_str(), nullptr, &reader) == MXL_STATUS_OK)
+        {
+            if (mxlFlowReaderGetInfo(reader, &info) == MXL_STATUS_OK && info.runtime.headIndex != MXL_UNDEFINED_INDEX &&
+                mxlIndexToTimestamp(&info.config.common.grainRate, info.runtime.headIndex) + 500'000'000ull > mxlGetTime())
+            {
+                live = flow;
+            }
+            mxlReleaseFlowReader(instance, reader);
+        }
+        mxlDestroyInstance(instance);
+    }
+    return live;
+}
+
+// The copy a reader found alive when several directories have the routed domain id.
+struct LiveCopy
+{
+    std::string flowDir;
+    std::chrono::steady_clock::time_point lastLook{};
+};
 } // namespace
 
 struct Engine::Impl
@@ -422,6 +466,22 @@ struct Engine::Impl
         }
     }
 
+    // The reader has no new data: from the next resolveDomain() on it takes a live copy of the flow, if there is one.
+    void lookForCopy(LiveCopy& copy, int input, char const* kind, std::string const& id, std::string const& flowId, std::string const& domainDir) const
+    {
+        auto const now = std::chrono::steady_clock::now();
+        if (now - copy.lastLook < kLookForCopy)
+        {
+            return;
+        }
+        copy.lastLook = now;
+        if (auto const live = findLiveCopy(config.scanPath, id, flowId, domainDir); !live.empty())
+        {
+            logInfo("input_flow_moved", {{"input", std::to_string(input)}, {"kind", kind}, {"flow", flowId}, {"path", live}});
+            copy.flowDir = live;
+        }
+    }
+
     void readerMain(int input)
     {
         mxlInstance instance = nullptr;
@@ -442,6 +502,9 @@ struct Engine::Impl
         std::string openKey;
         // The route the grains in the snapshot came from: a re-route drops them at once.
         std::string grainsKey;
+        LiveCopy copy;
+        std::uint64_t lastHead = 0;
+        auto lastMove = std::chrono::steady_clock::now();
         FlowMeta meta;
         std::string metaKey;
         int backoff = 250;
@@ -594,7 +657,7 @@ struct Engine::Impl
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            auto const domain = resolveDomain(config.scanPath, route.domainId, route.flowId);
+            auto const domain = resolveDomain(config.scanPath, route.domainId, route.flowId, copy.flowDir);
             if (!domain)
             {
                 waiting(next, "domain_not_found");
@@ -604,7 +667,8 @@ struct Engine::Impl
                 continue;
             }
             auto const key = domain->path + "|" + route.flowId;
-            if (!next->grains.empty() && grainsKey != key)
+            auto const routeKey = route.domainId + "|" + route.flowId;
+            if (!next->grains.empty() && grainsKey != routeKey)
             {
                 // Another flow is routed now: never show the previous source under it.
                 next->grains.clear();
@@ -644,6 +708,7 @@ struct Engine::Impl
                 if (mxlCreateFlowReader(instance, route.flowId.c_str(), nullptr, &video) != MXL_STATUS_OK)
                 {
                     video = nullptr;
+                    lookForCopy(copy, input, "video", route.domainId, route.flowId, domain->path);
                     waiting(next, "flow_not_found");
                     publishState(next);
                     std::this_thread::sleep_for(std::chrono::milliseconds(backoff));
@@ -668,6 +733,15 @@ struct Engine::Impl
                 publishState(next);
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 continue;
+            }
+            if (auto const now = std::chrono::steady_clock::now(); info.runtime.headIndex != lastHead)
+            {
+                lastHead = info.runtime.headIndex;
+                lastMove = now;
+            }
+            else if (now - lastMove > kLookForCopy)
+            {
+                lookForCopy(copy, input, "video", route.domainId, route.flowId, domain->path);
             }
             mxlGrainInfo grain{};
             std::uint8_t* payload = nullptr;
@@ -933,7 +1007,7 @@ struct Engine::Impl
             {
                 next->grains.erase(next->grains.begin());
             }
-            grainsKey = key;
+            grainsKey = routeKey;
             ++next->grainsRead;
             metrics.inc("grains_read_total", {{"input", std::to_string(input)}});
             next->videoState = "running";
@@ -1046,6 +1120,7 @@ struct Engine::Impl
         auto& ring = *rings[static_cast<std::size_t>(input - 1)];
         metrics.inc("input_flow_reopens_total", {{"input", std::to_string(input)}, {"kind", "audio"}}, 0);
         auto lastProbe = std::chrono::steady_clock::now();
+        LiveCopy copy;
         auto const release = [&] {
             if (reader != nullptr)
             {
@@ -1141,7 +1216,8 @@ struct Engine::Impl
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            auto const domain = resolveDomain(config.scanPath, route.domainId.empty() ? videoRoute(input).domainId : route.domainId, route.flowId);
+            auto const domainId = route.domainId.empty() ? videoRoute(input).domainId : route.domainId;
+            auto const domain = resolveDomain(config.scanPath, domainId, route.flowId, copy.flowDir);
             if (!domain)
             {
                 waitingFor(next, "domain_not_found");
@@ -1170,6 +1246,7 @@ struct Engine::Impl
                 if (mxlCreateFlowReader(instance, route.flowId.c_str(), nullptr, &reader) != MXL_STATUS_OK)
                 {
                     reader = nullptr;
+                    lookForCopy(copy, input, "audio", domainId, route.flowId, domain->path);
                     waitingFor(next, "flow_not_found");
                     continue;
                 }
@@ -1283,6 +1360,10 @@ struct Engine::Impl
                     publishState(next, silence, clip);
                     continue;
                 }
+            }
+            if (now - lastMove > kLookForCopy)
+            {
+                lookForCopy(copy, input, "audio", domainId, route.flowId, domain->path);
             }
             publishState(next, silence, clip);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));

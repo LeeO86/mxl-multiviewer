@@ -39,6 +39,8 @@ work = tempfile.mkdtemp(prefix="mv-reopen-", dir="/dev/shm")
 root = work + "/mxl"
 # The directory name of the other domain is the beginning of this one's.
 source, other, trash = root + "/cam10", root + "/cam1", work + "/trash"
+# A second directory with the domain id of `source`: a mirror and its origin on one host.
+twin = root + "/twin"
 writers = []
 
 
@@ -49,10 +51,10 @@ def http(path, body=None, method="GET", port=WEB):
         return reply.read().decode()
 
 
-def make_domain(path, domain_id):
+def make_domain(path, domain_id, mirror=False):
     os.makedirs(path, exist_ok=True)
     with open(path + "/domain_def.json", "w") as out:
-        json.dump({"id": domain_id, "label": "src"}, out)
+        json.dump({"id": domain_id, "label": "src"} | ({"x-mxl-fabrics-agent": {"mirror": True}} if mirror else {}), out)
     with open(path + "/options.json", "w") as out:
         out.write('{"urn:x-mxl:option:history_duration/v1.0":200000000}')
 
@@ -235,6 +237,52 @@ def other_domain(writer):
     return NEW_Y
 
 
+def moved(writer, old_is_mirror):
+    """The source moves to the other directory with the same domain id; the dead flow stays in the first one."""
+    make_domain(source, DOMAIN_ID, old_is_mirror)
+    make_domain(twin, DOMAIN_ID, not old_is_mirror)
+    end(writer)
+    write(NEW_Y, domain=twin)
+    return NEW_Y
+
+
+def origin_to_mirror(writer):
+    return moved(writer, False)
+
+
+def mirror_to_origin(writer):
+    return moved(writer, True)
+
+
+def there_and_back(writer):
+    """To the mirror and back to the origin, where the files of the first writer still are. No flow is alive in between."""
+    moved(writer, False)
+    if wait_for(lambda: pixel() == NEW_Y and heard(NEW_Y), LIMIT_S) is None:
+        raise AssertionError("the mirror is not shown")
+    end(writers[-1])
+    gone(4)
+    write(OLD_Y)
+    return OLD_Y
+
+
+def two_dead(writer):
+    """Dead files in both directories: NO SIGNAL without a break, then the origin starts again."""
+    make_domain(twin, DOMAIN_ID, True)
+    second = write(OLD_Y, domain=twin)
+    time.sleep(0.5)
+    end(writer)
+    end(second)
+    time.sleep(2)
+    until = time.monotonic() + 5
+    while time.monotonic() < until:
+        state = video()
+        seen = state["video"]["state"], state["audio"]["state"]
+        if seen != ("no_signal", "no_signal") or pixel() == OLD_Y:
+            raise AssertionError(f"both flows are dead, but the states are {seen}, pixel {pixel()}")
+    write(NEW_Y)
+    return NEW_Y
+
+
 def gone(seconds):
     """The source is away: after the hold time the old picture is gone and the input says so."""
     time.sleep(2)
@@ -247,8 +295,10 @@ def gone(seconds):
 
 
 CASES = [pause, deleted, replaced, replaced_slower, replaced_raster, replaced_interlaced, replaced_after_invalid, killed,
-         domain_gone, domain_gone_long, renamed, same_activation, off_on, other_domain]
-AT_ONCE = [replaced, replaced_slower, replaced_raster, replaced_interlaced, replaced_after_invalid, renamed, same_activation]
+         domain_gone, domain_gone_long, renamed, same_activation, off_on, other_domain,
+         origin_to_mirror, mirror_to_origin, there_and_back, two_dead]
+AT_ONCE = [replaced, replaced_slower, replaced_raster, replaced_interlaced, replaced_after_invalid, renamed, same_activation,
+           origin_to_mirror, mirror_to_origin]
 
 
 def invalid_grains():
@@ -278,7 +328,7 @@ def stop_writers():
 def reset():
     """The source as every case expects it: running at OLD_Y and shown."""
     stop_writers()
-    for path in (source, other, work + "/next"):
+    for path in (source, other, twin, work + "/next"):
         if os.path.exists(path):
             away(path)
     make_domain(source, DOMAIN_ID)

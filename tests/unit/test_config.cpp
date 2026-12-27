@@ -539,4 +539,7 @@ TEST_CASE("a mirror with the id of its origin: the domain that has the flow wins
     CHECK(resolveDomain(root, id, flow)->path == root + "/c-mirror");
     std::filesystem::create_directories(root + "/b-origin/" + flow + ".mxl-flow");
     CHECK(resolveDomain(root, id, flow)->path == root + "/b-origin");
+    // The reader found the flow alive in the mirror; that only counts while the flow is there.
+    CHECK(resolveDomain(root, id, flow, flowDir(root + "/c-mirror", flow))->path == root + "/c-mirror");
+    CHECK(resolveDomain(root, id, flow, flowDir(root + "/a-mirror", flow))->path == root + "/b-origin");
 }
