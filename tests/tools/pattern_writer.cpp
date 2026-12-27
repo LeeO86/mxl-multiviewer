@@ -87,10 +87,15 @@ int main(int argc, char** argv)
     int const y2 = std::stoi(arg(argc, argv, "--y2", "-1"));
     // A v210a flow (1.4.5) with this key (0 transparent .. 1023 opaque) on every pixel; progressive only.
     int const key = std::stoi(arg(argc, argv, "--key", "-1"));
+    // Every Nth grain is committed as invalid (flag set, 0 valid slices), as a gateway or a mirror does
+    // for a grain it did not receive completely.
+    int const invalidEvery = std::stoi(arg(argc, argv, "--invalid-every", "0"));
+    // After this many grains only invalid ones.
+    int const validGrains = std::stoi(arg(argc, argv, "--valid-grains", "-1"));
     if (domain.empty() || flow.empty())
     {
         std::cerr << "usage: mxl-mv-writer --domain DIR --flow UUID [--width W --height H --rate N --y Y --cb Cb --cr Cr --y2 Y --interlace tff|bff "
-                     "--key K --audio-flow UUID]\n";
+                     "--key K --audio-flow UUID --invalid-every N --valid-grains N]\n";
         return 2;
     }
     bool const fields = interlace == "tff" || interlace == "bff";
@@ -154,6 +159,7 @@ int main(int argc, char** argv)
             std::memcpy(field[parity].data() + rowBytes * static_cast<std::size_t>(r), frame.data() + rowBytes * static_cast<std::size_t>(2 * r + parity), rowBytes);
         }
     }
+    std::uint64_t written = 0;
     while (gRun.load())
     {
         auto const now = mxlGetCurrentIndex(&grainRate);
@@ -166,10 +172,16 @@ int main(int argc, char** argv)
         std::uint8_t* payload = nullptr;
         if (mxlFlowWriterOpenGrain(writer, index, &grain, &payload) == MXL_STATUS_OK && payload != nullptr)
         {
+            ++written;
+            bool const invalid = (invalidEvery > 0 && written % static_cast<std::uint64_t>(invalidEvery) == 0) ||
+                                 (validGrains >= 0 && written > static_cast<std::uint64_t>(validGrains));
             auto const& picture = fields ? field[static_cast<int>(index & 1u) ^ (bff ? 1 : 0)] : frame;
-            std::memcpy(payload, picture.data(), std::min<std::size_t>(picture.size(), grain.grainSize));
-            grain.validSlices = grain.totalSlices;
-            grain.flags = 0;
+            if (!invalid)
+            {
+                std::memcpy(payload, picture.data(), std::min<std::size_t>(picture.size(), grain.grainSize));
+            }
+            grain.validSlices = invalid ? 0 : grain.totalSlices;
+            grain.flags = invalid ? MXL_GRAIN_FLAG_INVALID : 0;
             mxlFlowWriterCommitGrain(writer, &grain);
         }
         if (audioWriter != nullptr)

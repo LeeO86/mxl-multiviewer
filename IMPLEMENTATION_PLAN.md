@@ -146,6 +146,10 @@ Release 1.4.5 (keyed tiles hid the picture below them on the CPU backend):
 
 66. **Keyed tiles as layers.** The CPU backend scales the tiles in parallel into their own images and copies them onto the canvas afterwards in z order, so a tile cannot blend against the canvas while it is scaled. A keyed tile's image therefore carries the key (`scaleInto` into a destination with alpha stores the straight fill and the key) and `blitTile` blends it over the canvas when it is copied. The CUDA kernel scales each tile straight onto the canvas in z order on one stream and already blended; `blitTile` uses its formula and rounding.
 
+Unreleased (readers that never came back after a flow was replaced):
+
+67. **Read past the newest grain, not the newest picture.** MXL 218ddaa compares the open flow with the one on disk only when a read ends past the head. The reader decided on that read from the last grain it had kept, and an invalid grain is not kept: with an invalid last grain it read the old head again and again and never saw the new flow. After a change to a lower grain rate it waited for an index of the old, higher numbering. It now remembers the newest index it read, valid or not, and forgets it at each open. The MXL instance is chosen by the exact domain path; before, a path that began with the new one (`mv10`, `mv1`) kept the old instance. The longest retry pause is 2 s (was 5 s) so that a source is back within 3 s. `resolveDomain()` prefers the domain that holds the flow, because a mirror can carry the id of its origin.
+
 ## 5. Process
 
 One thread per input reads MXL and publishes a `shared_ptr` snapshot (grain copy, audio window, format, state). One thread per output head paces on TAI, gathers snapshots, composites, and writes. The HTTP thread serves REST, the JPEG, and WebSocket clients. A TSL thread owns the UDP socket and the TCP accept loop. nmos-cpp runs on its own threads. The overlay mutex is separate from the grain mutex; the composer never waits on a reader syscall.
@@ -158,6 +162,7 @@ Layout activation stores a `shared_ptr<const Layout>`. The composer copies that 
 - `tests/integration/mosaic.sh` is the CPU integration test. It needs the binaries and a writable tmpfs (`/dev/shm`).
 - `tests/integration/interlaced.sh` (1.4.4): interlaced tff and bff inputs, a grain smaller than its definition, the field rate; same binaries. `MV_TEST_BACKEND=cuda` runs it on the CUDA backend (lab).
 - `tests/integration/keyed.sh` (1.4.5): v210a tiles with key 0, 1023 and 512 over a picture and over the background; same binaries, `MV_TEST_BACKEND=cuda` on the lab.
+- `tests/integration/reopen.py`: a paused, deleted, replaced, renamed or re-routed source must be back within 3 s; same binaries, `MV_BACKEND=cuda` on the lab.
 - Hardware procedure is `docs/performance.md`.
 - `tests/integration/preview.sh` (1.4.0) runs the three preview modes against the MediaMTX release binary; since 1.4.1 own mode also kills the built-in MediaMTX and expects the stream back. The lab run of the WebRTC preview (NVENC on the A16, the 4-head mosaic cropped in headless Edge, the encode cost against JPEG, the widgets, the caption and bar strips on CUDA and CPU) is in `docs/performance.md` (2026-10-10), and so is the 1.4.1 run (the crop in Edge and Firefox, reconnect in both modes).
 

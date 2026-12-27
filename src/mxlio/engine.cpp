@@ -42,6 +42,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -52,6 +53,8 @@ namespace
 {
 // How long an input waits for its next grain before it republishes its state.
 constexpr std::uint64_t kGrainWaitNs = 50'000'000;
+// The longest pause between two tries to open a missing domain or flow (the first is 250 ms).
+constexpr int kMaxBackoffMs = 2000;
 
 struct Route
 {
@@ -423,6 +426,14 @@ struct Engine::Impl
     {
         mxlInstance instance = nullptr;
         mxlFlowReader video = nullptr;
+        // The domain directory `instance` was made for.
+        std::string instancePath;
+        // The newest grain taken from the open reader, valid or not. Empty after every open: a
+        // re-created flow may count at another grain rate, so indexes of the old one say nothing.
+        std::optional<std::uint64_t> lastIndex;
+        Labels const inputLabel{{"input", std::to_string(input)}};
+        metrics.inc("input_missing_grains_total", inputLabel, 0);
+        metrics.inc("input_flow_reopens_total", {{"input", std::to_string(input)}, {"kind", "video"}}, 0);
         // CUDA locks the reader's grain memory; unlock it before the reader unmaps it.
         auto const releaseVideo = [&] {
             cudaReleaseHostMemory();
@@ -583,13 +594,13 @@ struct Engine::Impl
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            auto const domain = resolveDomain(config.scanPath, route.domainId);
+            auto const domain = resolveDomain(config.scanPath, route.domainId, route.flowId);
             if (!domain)
             {
                 waiting(next, "domain_not_found");
                 publishState(next);
                 std::this_thread::sleep_for(std::chrono::milliseconds(backoff));
-                backoff = std::min(5000, backoff * 2);
+                backoff = std::min(kMaxBackoffMs, backoff * 2);
                 continue;
             }
             auto const key = domain->path + "|" + route.flowId;
@@ -600,7 +611,7 @@ struct Engine::Impl
                 next->label.clear();
                 alarms.picture.reset();
             }
-            if (instance == nullptr || openKey.substr(0, domain->path.size()) != domain->path)
+            if (instance == nullptr || instancePath != domain->path)
             {
                 if (video != nullptr)
                 {
@@ -612,6 +623,7 @@ struct Engine::Impl
                     mxlDestroyInstance(instance);
                 }
                 instance = mxlCreateInstance(domain->path.c_str(), nullptr);
+                instancePath = domain->path;
                 openKey.clear();
             }
             if (instance == nullptr)
@@ -619,7 +631,7 @@ struct Engine::Impl
                 waiting(next, "domain_not_found");
                 publishState(next);
                 std::this_thread::sleep_for(std::chrono::milliseconds(backoff));
-                backoff = std::min(5000, backoff * 2);
+                backoff = std::min(kMaxBackoffMs, backoff * 2);
                 continue;
             }
             if (openKey != key)
@@ -635,10 +647,11 @@ struct Engine::Impl
                     waiting(next, "flow_not_found");
                     publishState(next);
                     std::this_thread::sleep_for(std::chrono::milliseconds(backoff));
-                    backoff = std::min(5000, backoff * 2);
+                    backoff = std::min(kMaxBackoffMs, backoff * 2);
                     continue;
                 }
                 openKey = key;
+                lastIndex.reset();
                 backoff = 250;
             }
 
@@ -659,10 +672,12 @@ struct Engine::Impl
             mxlGrainInfo grain{};
             std::uint8_t* payload = nullptr;
             mxlStatus status = MXL_STATUS_OK;
-            if (!next->grains.empty() && next->grains.back().index >= info.runtime.headIndex)
+            if (lastIndex && *lastIndex >= info.runtime.headIndex)
             {
-                // Caught up: block until the next grain is committed instead of polling the head.
-                status = mxlFlowReaderGetGrain(video, next->grains.back().index + 1, kGrainWaitNs, &grain, &payload);
+                // Caught up: block until the next grain is committed instead of polling the head. Only
+                // this read past the head tells that the flow was re-created (FLOW_INVALID), so it must
+                // also happen when the last grain was invalid.
+                status = mxlFlowReaderGetGrain(video, *lastIndex + 1, kGrainWaitNs, &grain, &payload);
             }
             else
             {
@@ -684,6 +699,8 @@ struct Engine::Impl
             {
                 // The writer re-created the flow (a restart deletes and re-creates it): open the
                 // new one. The last frame holds meanwhile.
+                logInfo("input_flow_recreated", {{"input", std::to_string(input)}, {"kind", "video"}, {"flow", route.flowId}});
+                metrics.inc("input_flow_reopens_total", {{"input", std::to_string(input)}, {"kind", "video"}});
                 releaseVideo();
                 video = nullptr;
                 openKey.clear();
@@ -691,6 +708,17 @@ struct Engine::Impl
                 staleState(next);
                 publishState(next);
                 continue;
+            }
+            if (status == MXL_STATUS_OK)
+            {
+                // Grains without a picture: the indexes never read since the last one, and an invalid one.
+                bool const invalid = (grain.flags & MXL_GRAIN_FLAG_INVALID) != 0;
+                std::uint64_t const skipped = lastIndex && grain.index > *lastIndex ? grain.index - *lastIndex - 1 : 0;
+                if (skipped + (invalid ? 1 : 0) > 0)
+                {
+                    metrics.inc("input_missing_grains_total", inputLabel, static_cast<double>(skipped + (invalid ? 1 : 0)));
+                }
+                lastIndex = grain.index;
             }
             if (status != MXL_STATUS_OK || payload == nullptr || (grain.flags & MXL_GRAIN_FLAG_INVALID) != 0)
             {
@@ -1016,6 +1044,7 @@ struct Engine::Impl
         int backoff = 250;
         std::string prevState;
         auto& ring = *rings[static_cast<std::size_t>(input - 1)];
+        metrics.inc("input_flow_reopens_total", {{"input", std::to_string(input)}, {"kind", "audio"}}, 0);
         auto lastProbe = std::chrono::steady_clock::now();
         auto const release = [&] {
             if (reader != nullptr)
@@ -1027,6 +1056,8 @@ struct Engine::Impl
         };
         // The writer re-created the flow: drop the reader and its instance, open again.
         auto const reopen = [&] {
+            logInfo("input_flow_recreated", {{"input", std::to_string(input)}, {"kind", "audio"}, {"flow", openFlow}});
+            metrics.inc("input_flow_reopens_total", {{"input", std::to_string(input)}, {"kind", "audio"}});
             release();
             if (instance != nullptr)
             {
@@ -1086,7 +1117,7 @@ struct Engine::Impl
             // Routed audio that does not arrive is silence on the wall.
             publishState(sound, true, false);
             std::this_thread::sleep_for(std::chrono::milliseconds(backoff));
-            backoff = std::min(5000, backoff * 2);
+            backoff = std::min(kMaxBackoffMs, backoff * 2);
         };
 
         while (run.load())
@@ -1110,7 +1141,7 @@ struct Engine::Impl
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            auto const domain = resolveDomain(config.scanPath, route.domainId.empty() ? videoRoute(input).domainId : route.domainId);
+            auto const domain = resolveDomain(config.scanPath, route.domainId.empty() ? videoRoute(input).domainId : route.domainId, route.flowId);
             if (!domain)
             {
                 waitingFor(next, "domain_not_found");

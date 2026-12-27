@@ -15,6 +15,7 @@
 
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 
 using namespace mv;
@@ -519,4 +520,23 @@ TEST_CASE("domain scan keeps mirror domains and ignores unknown fields")
     CHECK_FALSE(local->mirror);
     CHECK(local->label == "Cam");
     CHECK_FALSE(resolveDomain(root, "missing").has_value());
+}
+
+TEST_CASE("a mirror with the id of its origin: the domain that has the flow wins")
+{
+    auto const root = std::string("/tmp/mv-domain-same-id");
+    std::system(("rm -rf " + root + " && mkdir -p " + root + "/a-mirror " + root + "/b-origin " + root + "/c-mirror").c_str());
+    std::string const id = "11111111-1111-1111-1111-111111111111";
+    std::string const flow = "33333333-3333-3333-3333-333333333333";
+    std::ofstream(root + "/b-origin/domain_def.json") << "{\"id\":\"" << id << "\"}";
+    for (auto const* mirror : {"/a-mirror", "/c-mirror"})
+    {
+        std::ofstream(root + mirror + "/domain_def.json") << "{\"id\":\"" << id << "\",\"x-mxl-fabrics-agent\":{\"mirror\":true}}";
+    }
+    // No domain has the flow yet: the original.
+    CHECK(resolveDomain(root, id, flow)->path == root + "/b-origin");
+    std::filesystem::create_directories(root + "/c-mirror/" + flow + ".mxl-flow");
+    CHECK(resolveDomain(root, id, flow)->path == root + "/c-mirror");
+    std::filesystem::create_directories(root + "/b-origin/" + flow + ".mxl-flow");
+    CHECK(resolveDomain(root, id, flow)->path == root + "/b-origin");
 }

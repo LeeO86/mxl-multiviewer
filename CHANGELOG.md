@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+An input stayed on NO SIGNAL for ever after its flow was replaced, in three cases.
+
+- The last grain of the old flow was invalid (a sender that lost its own input, or a mirror with a gap): the multiviewer read that grain again and again and never noticed the new flow.
+- The new flow had a lower grain rate (for example 50p to 25p): it waited for a grain number that only the old flow would have reached.
+- A re-route to another domain whose directory name is the beginning of the current one (`mv10` to `mv1`): it looked for the flow in the old directory (`flow_not_found`).
+- In the first two cases an unchanged IS-05 activation did not help. Now the new flow is opened at once.
+- A source that comes back after a long time is shown within 3 s (the longest pause between two tries is 2 s, was 5 s).
+- When a mirror carries the domain id of its origin, the domain that holds the routed flow is used, then the original.
+- New metrics: `mxl_multiviewer_input_missing_grains_total{input}` (skipped or invalid grains) and `mxl_multiviewer_input_flow_reopens_total{input,kind}` (the flow was replaced and opened again; log `input_flow_recreated`).
+- New `tests/integration/reopen.py` (CI): 15 cases for video and audio. 1.4.7 fails 4 of them, this version passes all.
+
 ## 1.4.7
 
 The web server no longer hangs when one browser reads the UI updates too slowly.
