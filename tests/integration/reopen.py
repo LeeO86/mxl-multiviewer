@@ -4,14 +4,15 @@
 usage: reopen.py <mxl-multiviewer> <mxl-mv-writer> <mxl-mv-sample> [case ...]
 
 One input (video and audio of the same writer, routed by IS-05) on a full-frame layout, CPU backend
-(MV_BACKEND in the environment overrides it). Every case changes the source, checks that the old
-picture is not shown after MV_HOLD_MS (1 s), and measures how long after the source is back the
-output shows the new picture and the meters move. Limit: 3 s.
+(MV_BACKEND in the environment overrides it). Every case changes the source and measures how long after
+the source is back the output shows the new picture and the meter shows the level of the new sound: both
+differ from the old ones, so a state that only stayed does not count. Limit: 3 s. While the source is
+away the old picture must be gone after MV_HOLD_MS (1 s). The cases that replace the flow at once run
+again with MV_HOLD_MS=5000: a reader must not wait for the hold time.
 """
 
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -29,7 +30,10 @@ OTHER_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 VIDEO = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 AUDIO = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2"
 OTHER_VIDEO = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+OTHER_AUDIO = "dddddddd-dddd-4ddd-8ddd-ddddddddddd2"
 OLD_Y, NEW_Y = 200, 700
+# The sound that belongs to a picture: sample value and its level in dBFS.
+SOUND = {OLD_Y: ("0.1", -20), NEW_Y: ("0.5", -6)}
 
 work = tempfile.mkdtemp(prefix="mv-reopen-", dir="/dev/shm")
 root = work + "/mxl"
@@ -55,8 +59,7 @@ def make_domain(path, domain_id):
 
 def write(y, *extra, domain=None, flow=VIDEO):
     args = [WRITER, "--domain", domain or source, "--flow", flow, "--y", str(y)]
-    if flow == VIDEO:
-        args += ["--audio-flow", AUDIO]
+    args += ["--audio-flow", AUDIO if flow == VIDEO else OTHER_AUDIO, "--audio-level", SOUND[y][0]]
     writers.append(subprocess.Popen(args + list(extra)))
     return writers[-1]
 
@@ -90,6 +93,11 @@ def pixel():
     return int(result.stdout) if result.returncode == 0 else -1
 
 
+def heard(y):
+    state = video()
+    return state["audio"]["state"] == "running" and abs(state["ppm_dbfs"][0] - SOUND[y][1]) < 3
+
+
 def wait_for(check, seconds):
     start = time.monotonic()
     while time.monotonic() - start < seconds:
@@ -112,6 +120,11 @@ def patch(enable, domain_id=DOMAIN_ID, flow=VIDEO, kind="video"):
     http(f"/x-nmos/connection/v1.2/single/receivers/{receiver}/staged", json.dumps({
         "sender_id": None, "master_enable": enable, "activation": {"mode": "activate_immediate"},
         "transport_params": [{"mxl_domain_id": domain_id, "mxl_flow_id": flow}]}).encode(), "PATCH", NMOS)
+
+
+def route(enable, domain_id=DOMAIN_ID, flow=VIDEO, audio=AUDIO):
+    patch(enable, domain_id, flow)
+    patch(enable, domain_id, audio, "audio")
 
 
 # Each case gets the running writer (picture OLD_Y) and returns once the source with NEW_Y is back.
@@ -199,17 +212,17 @@ def renamed(writer):
 def same_activation(writer):
     """An unchanged IS-05 activation right after the flow was replaced."""
     y = replaced(writer)
-    patch(True)
+    route(True)
     return y
 
 
 def off_on(writer):
-    patch(False)
-    if wait_for(lambda: video()["video"]["state"] == "not_routed", 2) is None:
+    route(False)
+    if wait_for(lambda: video()["video"]["state"] == "not_routed" and video()["audio"]["state"] == "not_routed", 2) is None:
         raise AssertionError("master_enable false did not stop the input")
     if wait_for(lambda: pixel() != OLD_Y, 1) is None:
         raise AssertionError("the picture stays after master_enable false")
-    patch(True)
+    route(True)
     return OLD_Y
 
 
@@ -218,7 +231,7 @@ def other_domain(writer):
     make_domain(other, OTHER_ID)
     write(NEW_Y, domain=other, flow=OTHER_VIDEO)
     time.sleep(0.5)
-    patch(True, OTHER_ID, OTHER_VIDEO)
+    route(True, OTHER_ID, OTHER_VIDEO, OTHER_AUDIO)
     return NEW_Y
 
 
@@ -235,6 +248,7 @@ def gone(seconds):
 
 CASES = [pause, deleted, replaced, replaced_slower, replaced_raster, replaced_interlaced, replaced_after_invalid, killed,
          domain_gone, domain_gone_long, renamed, same_activation, off_on, other_domain]
+AT_ONCE = [replaced, replaced_slower, replaced_raster, replaced_interlaced, replaced_after_invalid, renamed, same_activation]
 
 
 def invalid_grains():
@@ -268,16 +282,17 @@ def reset():
         if os.path.exists(path):
             away(path)
     make_domain(source, DOMAIN_ID)
-    patch(False)
-    patch(True)
+    route(False)
+    route(True)
 
 
-def main():
+def run(hold_ms, cases):
+    """One multiviewer with this hold time through the cases; the names of the failed ones."""
     make_domain(source, DOMAIN_ID)
     env = dict(os.environ, MXL_DOMAIN_SCAN_PATH=root, MV_OUTPUT_DOMAIN_DIR=root + "/mv", MV_STATE_DIR=work + "/config",
                MV_BACKEND=os.environ.get("MV_BACKEND", "cpu"), MV_MAX_INPUTS="1", MV_OUTPUT_FORMAT="192x108p50", MV_ACTIVE_LAYOUT="1",
                NMOS_ENABLE="true", NMOS_REGISTRY_ADDRESS="", NMOS_PORT=str(NMOS), NMOS_SEED="reopen", TSL_ENABLE="false",
-               WEB_PORT=str(WEB), MXL_CLEANUP_ON_EXIT="true")
+               WEB_PORT=str(WEB), MXL_CLEANUP_ON_EXIT="true", MV_HOLD_MS=str(hold_ms))
     log = open(work + "/mv.log", "w")
     failed = []
     mv = subprocess.Popen([BIN], env=env, stdout=log, stderr=log)
@@ -289,34 +304,34 @@ def main():
                 return False
         if wait_for(alive, 10) is None:
             raise AssertionError("the multiviewer did not start")
-        patch(True)
-        patch(True, flow=AUDIO, kind="audio")
-        for case in CASES:
+        for case in cases:
             if ONLY and case.__name__ not in ONLY:
                 continue
+            name = case.__name__ + (f" (hold {hold_ms} ms)" if hold_ms != 1000 else "")
             reset()
             writer = write(OLD_Y)
             try:
-                if wait_for(lambda: pixel() == OLD_Y and video()["audio"]["state"] == "running", 10) is None:
+                if wait_for(lambda: pixel() == OLD_Y and heard(OLD_Y), 10) is None:
                     raise AssertionError("the source is not shown before the case")
                 before = metric("input_missing_grains_total"), metric("input_flow_reopens_total")
                 want = case(writer)
                 picture = wait_for(lambda: pixel() == want and video()["video"]["state"] == "running", 12)
                 if picture is None or picture > LIMIT_S:
                     raise AssertionError(f"picture back after {picture or 'more than 12'} s, state {video()['video']['state']}, pixel {pixel()}")
-                sound = wait_for(lambda: video()["audio"]["state"] == "running" and video()["ppm_dbfs"][0] > -40, LIMIT_S)
-                if sound is None:
-                    raise AssertionError(f"audio not back, state {video()['audio']['state']}")
+                sound = wait_for(lambda: heard(want), 12)
+                if sound is None or picture + sound > LIMIT_S:
+                    late = "more than 12" if sound is None else f"{picture + sound:.1f}"
+                    raise AssertionError(f"picture back after {picture:.1f} s, audio after {late} s, state {video()['audio']['state']}, level {video()['ppm_dbfs'][0]}")
                 time.sleep(0.5)
                 if pixel() != want:
                     raise AssertionError("the picture did not stay")
-                print(f"{case.__name__}: ok, picture {picture:.1f} s, audio {picture + sound:.1f} s, "
+                print(f"{name}: ok, picture {picture:.1f} s, audio {picture + sound:.1f} s, "
                       f"missing +{metric('input_missing_grains_total') - before[0]:.0f}, reopened +{metric('input_flow_reopens_total') - before[1]:.0f}")
             except AssertionError as problem:
-                failed.append(case.__name__)
-                print(f"{case.__name__}: FAILED, {problem}")
+                failed.append(name)
+                print(f"{name}: FAILED, {problem}")
             sys.stdout.flush()
-        if not ONLY or "invalid_grains" in ONLY:
+        if hold_ms == 1000 and (not ONLY or "invalid_grains" in ONLY):
             reset()
             try:
                 invalid_grains()
@@ -337,7 +352,12 @@ def main():
         if failed:
             with open(work + "/mv.log") as text:
                 print("".join(text.readlines()[-30:]), file=sys.stderr)
-        shutil.rmtree(work, ignore_errors=True)
+    return failed
+
+
+def main():
+    failed = run(1000, CASES) + run(5000, AT_ONCE)
+    print("test files left in " + work)
     if failed:
         print("failed: " + ", ".join(failed))
         return 1

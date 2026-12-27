@@ -1270,18 +1270,18 @@ struct Engine::Impl
             {
                 next->state = "no_signal";
                 resetMeters(*next);
-                // A stopped head never reads, and MXL reports a re-created flow only on a
-                // read past the head: probe once a second.
-                if (now - lastProbe >= std::chrono::seconds(1))
+            }
+            // A stopped head never reads, and MXL reports a re-created flow only on a read past the
+            // head: probe as soon as the head stands still, not only after MV_HOLD_MS.
+            if (now - lastMove > std::chrono::milliseconds(100) && now - lastProbe >= std::chrono::milliseconds(moving ? 200 : 1000))
+            {
+                lastProbe = now;
+                mxlWrappedMultiBufferSlice probe{};
+                if (mxlFlowReaderGetSamplesNonBlocking(reader, head + 1, 1, &probe) == MXL_ERR_FLOW_INVALID)
                 {
-                    lastProbe = now;
-                    mxlWrappedMultiBufferSlice probe{};
-                    if (mxlFlowReaderGetSamplesNonBlocking(reader, head + 1, 1, &probe) == MXL_ERR_FLOW_INVALID)
-                    {
-                        reopen();
-                        publishState(next, true, false);
-                        continue;
-                    }
+                    reopen();
+                    publishState(next, silence, clip);
+                    continue;
                 }
             }
             publishState(next, silence, clip);
