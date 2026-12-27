@@ -1555,6 +1555,13 @@ struct Engine::Impl
         }
     }
 
+    // The directory was prepared with another id (`domain_id_mismatch`), or its id changed since: not ours to clean up.
+    bool ownsOutputDomain() const
+    {
+        auto const own = config.outputDomainId.empty() ? makeNmosIds(config.nmosSeed).domain : config.outputDomainId;
+        return readDomainId(config.outputDomainDir) == own;
+    }
+
     void headMain(int head)
     {
         auto instance = mxlCreateInstance(config.outputDomainDir.c_str(), nullptr);
@@ -1563,7 +1570,10 @@ struct Engine::Impl
             logError("output_domain_open_failed", {{"head", std::to_string(head)}});
             return;
         }
-        mxlGarbageCollectFlows(instance);
+        if (ownsOutputDomain())
+        {
+            mxlGarbageCollectFlows(instance);
+        }
         auto format = runtime.headFormat(head);
         std::string videoFlow = makeNmosIds(config.nmosSeed).videoFlow(head, format.token());
         std::string audioFlow = makeNmosIds(config.nmosSeed).audioFlow(head, runtime.headAudioChannels(head));
@@ -2455,7 +2465,14 @@ void Engine::removeOwnDomain()
     std::error_code ec;
     auto const output = std::filesystem::weakly_canonical(impl_->config.outputDomainDir, ec);
     auto const scan = std::filesystem::weakly_canonical(impl_->config.scanPath, ec);
-    if (!output.empty() && output == scan)
+    // Another domain below this directory would be deleted with it.
+    bool nested = false;
+    std::filesystem::recursive_directory_iterator entry(impl_->config.outputDomainDir, ec);
+    for (; !ec && entry != std::filesystem::recursive_directory_iterator{}; entry.increment(ec))
+    {
+        nested = nested || (entry.depth() > 0 && entry->path().filename() == "domain_def.json");
+    }
+    if (output.empty() || output == scan || nested || ec || !impl_->ownsOutputDomain())
     {
         logError("domain_cleanup_refused", {{"path", impl_->config.outputDomainDir}});
         return;

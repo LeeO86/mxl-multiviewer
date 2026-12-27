@@ -11,10 +11,11 @@ Contract for MXL media functions: readiness, NMOS after a format change, metrics
 - `/metrics` has a `# TYPE` line for every name and the `+Inf` bucket of histograms, and counters above one million are exact (they were rounded to 6 digits).
 - New metric `mxl_multiviewer_timing_trusted` (also `timing_trusted` in `/readyz`, log `timing_untrusted`): 0 when the kernel's TAI offset is not 37 s at the start.
 - State files are synced before they replace the old ones. On a full volume the old file stays and `state_write_failed` is logged; before, it could be lost.
+- **Clean-up only in the own output domain.** When `domain_def.json` in `MV_OUTPUT_DOMAIN_DIR` has another id than the configured one (log `domain_id_mismatch`), the flows of ended writers stay there, and `MXL_CLEANUP_ON_EXIT=true` does not remove the directory (log `domain_cleanup_refused`). It also stays when another domain is inside. Before, everything in it was deleted.
 - `POST /api/v1/config/import` answers with `missing_images`: pictures that the layouts use and that are not stored here.
 - `/widgets` answers other methods than GET with 405 and `Allow: GET` (was 404).
 - A version tag now creates the GitHub release with the notes, the image digest and the deploy files. The image has the label `org.opencontainers.image.version`.
-- New `tests/integration/nmos_state.py` (CI).
+- New `tests/integration/nmos_state.py` and `tests/integration/own_domain.py` (CI).
 
 ## 1.4.7
 

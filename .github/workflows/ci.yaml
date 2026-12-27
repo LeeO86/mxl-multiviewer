@@ -108,6 +108,9 @@ jobs:
       - name: Integration (readiness, IS-04 and IS-05)
         run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/nmos_state.py build/mxl-multiviewer
 
+      - name: Integration (clean-up only in the own domain)
+        run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/own_domain.py build/mxl-multiviewer build/mxl-mv-writer
+
       - name: Integration (WebRTC preview)
         run: |
           curl -fsSL -o /tmp/mediamtx.tgz https://github.com/bluenviron/mediamtx/releases/download/v1.20.1/mediamtx_v1.20.1_linux_amd64.tar.gz
