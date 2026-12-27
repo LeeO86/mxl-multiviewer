@@ -67,6 +67,8 @@ struct NmosNode::Impl
 #if defined(MV_WITH_NMOS)
     std::thread thread;
     nmos::node_model* model = nullptr;
+    // The IS-04 flow of a head's video output (the caller holds the model lock).
+    nmos::resource videoFlowResource(int head, std::string const& flowId, VideoFormat const& format) const;
 #endif
 
     explicit Impl(Config cfg, RouteFn routeIn)
@@ -111,28 +113,42 @@ void NmosNode::updateOutputFlow(int head, std::string const& videoFlowId, std::s
 {
     (void)head;
     (void)videoFlowId;
-    (void)audioFlowId;
     (void)format;
+    // The audio flow id only depends on the channel count, which is fixed while the process runs.
+    (void)audioFlowId;
 #if defined(MV_WITH_NMOS)
     if (impl_->model == nullptr)
     {
         return;
     }
     auto lock = impl_->model->write_lock();
-    auto const videoSender = impl_->ids.videoSender(head);
-    auto const videoFlow = impl_->ids.videoFlow(head, format.token());
-    (void)videoFlow;
-    nmos::modify_resource(impl_->model->connection_resources, utility::conversions::to_string_t(videoSender), [&](nmos::resource& connection) {
-        connection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = web::json::value::string(utility::conversions::to_string_t(videoFlowId));
-        connection.data[U("staged")][U("transport_params")][0][U("mxl_flow_id")] = web::json::value::string(utility::conversions::to_string_t(videoFlowId));
-    });
-    if (!audioFlowId.empty())
+    auto& resources = impl_->model->node_resources;
+    auto const senderId = utility::conversions::to_string_t(impl_->ids.videoSender(head));
+    auto const flowId = utility::conversions::to_string_t(videoFlowId);
+    auto const flowJson = web::json::value::string(flowId);
+    auto const sender = nmos::find_resource(resources, {senderId, nmos::types::sender});
+    if (sender == resources.end() || sender->data.at(U("flow_id")) == flowJson)
     {
-        auto const audioSender = impl_->ids.audioSender(head);
-        nmos::modify_resource(impl_->model->connection_resources, utility::conversions::to_string_t(audioSender), [&](nmos::resource& connection) {
-            connection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = web::json::value::string(utility::conversions::to_string_t(audioFlowId));
-        });
+        return;
     }
+    // IS-04 (§4.1): the new flow in the place of the old one, the source's rate, the sender's flow id.
+    auto const oldFlowId = sender->data.at(U("flow_id")).as_string();
+    nmos::insert_resource(resources, impl_->videoFlowResource(head, videoFlowId, format));
+    nmos::modify_resource(resources, utility::conversions::to_string_t(impl_->ids.videoSource(head)), [&](nmos::resource& source) {
+        source.data[U("grain_rate")] = nmos::make_rational(nmos::rational{format.rateNum, format.rateDen});
+        source.data[U("version")] = web::json::value::string(nmos::make_version());
+    });
+    nmos::modify_resource(resources, senderId, [&](nmos::resource& resource) {
+        resource.data[U("flow_id")] = flowJson;
+        resource.data[U("version")] = web::json::value::string(nmos::make_version());
+    });
+    nmos::erase_resource(resources, oldFlowId);
+    // IS-05: the constraints name the flow id too; with the old one there, a PATCH with the new id was refused.
+    nmos::modify_resource(impl_->model->connection_resources, senderId, [&](nmos::resource& connection) {
+        connection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = flowJson;
+        connection.data[U("staged")][U("transport_params")][0][U("mxl_flow_id")] = flowJson;
+        connection.data[U("constraints")][0][U("mxl_flow_id")][U("enum")][0] = flowJson;
+    });
     impl_->model->notify();
 #endif
 }
@@ -167,7 +183,7 @@ void NmosNode::restoreRoute(int input, bool video, bool enable, std::string cons
         impl_->model->notify();
     }
     std::lock_guard lock{impl_->pendingMu};
-    impl_->pending.push_back(Impl::SubUpdate{id, senderId, enable && !senderId.empty()});
+    impl_->pending.push_back(Impl::SubUpdate{id, senderId, enable});
 #else
     (void)input;
     (void)video;
@@ -211,6 +227,17 @@ bool uuidOk(std::string const& text)
     return text.size() == 36 && text[8] == '-' && text[13] == '-';
 }
 } // namespace
+
+nmos::resource NmosNode::Impl::videoFlowResource(int head, std::string const& flowId, VideoFormat const& format) const
+{
+    auto const group = "MV Out " + std::to_string(head);
+    auto flow = nmos::make_coded_video_flow(us(flowId), us(ids.videoSource(head)), us(ids.device), nmos::rational{format.rateNum, format.rateDen},
+        static_cast<unsigned>(format.width), static_cast<unsigned>(format.height), nmos::interlace_modes::progressive, nmos::colorspaces::BT709,
+        nmos::transfer_characteristics::SDR, sdp::samplings::YCbCr_4_2_2, 10, nmos::media_types::video_v210, model->settings);
+    flow.data[U("label")] = web::json::value::string(us(group + " Video"));
+    tagGroup(flow, group, "Video");
+    return flow;
+}
 
 void NmosNode::start()
 {
@@ -266,14 +293,20 @@ void NmosNode::start()
                 nmos::experimental::node_implementation()
                     .on_parse_transport_file([](nmos::resource const&, nmos::resource const&, utility::string_t const&, utility::string_t const&,
                                                  slog::base_gate&) -> web::json::value { throw std::runtime_error("MXL does not use a transport file"); })
-                    .on_resolve_auto([](nmos::resource const&, nmos::resource const&, web::json::value& params) {
+                    .on_resolve_auto([](nmos::resource const&, nmos::resource const& connection, web::json::value& params) {
                         if (!params.is_array() || params.size() == 0)
                         {
                             return;
                         }
                         auto& leg = params.at(0);
-                        nmos::details::resolve_auto(leg, U("mxl_domain_id"), [] { return web::json::value::string(U("00000000-0000-0000-0000-000000000000")); });
-                        nmos::details::resolve_auto(leg, U("mxl_flow_id"), [] { return web::json::value::null(); });
+                        // A sender's only choice is the one its constraints name: the flow it writes.
+                        auto const only = [&](utility::string_t const& key, web::json::value fallback) {
+                            auto const& constraint = connection.data.at(U("constraints")).at(0).at(key);
+                            return constraint.has_field(U("enum")) ? constraint.at(U("enum")).at(0) : fallback;
+                        };
+                        nmos::details::resolve_auto(leg, U("mxl_domain_id"),
+                            [&] { return only(U("mxl_domain_id"), web::json::value::string(U("00000000-0000-0000-0000-000000000000"))); });
+                        nmos::details::resolve_auto(leg, U("mxl_flow_id"), [&] { return only(U("mxl_flow_id"), web::json::value::null()); });
                     })
                     .on_set_transportfile([](nmos::resource const&, nmos::resource const&, web::json::value& transportFile) { transportFile = web::json::value::null(); })
                     .on_connection_activated([this](nmos::resource const&, nmos::resource const& connection) {
@@ -335,7 +368,7 @@ void NmosNode::start()
                         }
                         {
                             std::lock_guard lock{impl_->pendingMu};
-                            impl_->pending.push_back(Impl::SubUpdate{id, sender, enable && !sender.empty()});
+                            impl_->pending.push_back(Impl::SubUpdate{id, sender, enable});
                         }
                         logInfo("nmos_activation", {{"input", std::to_string(input)}, {"kind", video ? "video" : "audio"}, {"flow", flow}});
                     });
@@ -406,16 +439,10 @@ void NmosNode::start()
                         nmos::rational const rate{headCfg.format.rateNum, headCfg.format.rateDen};
                         auto const flowId = impl_->ids.videoFlow(head, headCfg.format.token());
                         auto source = nmos::make_video_source(us(impl_->ids.videoSource(head)), us(impl_->ids.device), nmos::clock_names::clk0, rate, nodeModel.settings);
-                        auto flow = nmos::make_coded_video_flow(us(flowId), us(impl_->ids.videoSource(head)), us(impl_->ids.device), rate,
-                            static_cast<unsigned>(headCfg.format.width), static_cast<unsigned>(headCfg.format.height), nmos::interlace_modes::progressive,
-                            nmos::colorspaces::BT709, nmos::transfer_characteristics::SDR, sdp::samplings::YCbCr_4_2_2, 10, nmos::media_types::video_v210,
-                            nodeModel.settings);
                         source.data[U("label")] = value::string(us(group + " Video"));
-                        flow.data[U("label")] = value::string(us(group + " Video"));
                         tagGroup(source, group, "Video");
-                        tagGroup(flow, group, "Video");
                         nmos::insert_resource(nodeModel.node_resources, std::move(source));
-                        nmos::insert_resource(nodeModel.node_resources, std::move(flow));
+                        nmos::insert_resource(nodeModel.node_resources, impl_->videoFlowResource(head, flowId, headCfg.format));
                         auto sender = nmos::make_sender(us(impl_->ids.videoSender(head)), us(flowId), nmos::transports::mxl, us(impl_->ids.device), {}, {}, nodeModel.settings);
                         sender.data[U("label")] = value::string(us("MV Out " + std::to_string(head) + " Video"));
                         sender.data[U("subscription")][U("active")] = value::boolean(true);
@@ -449,12 +476,16 @@ void NmosNode::start()
                             auto audioSender = nmos::make_sender(us(impl_->ids.audioSender(head)), us(audioId), nmos::transports::mxl, us(impl_->ids.device), {}, {},
                                 nodeModel.settings);
                             audioSender.data[U("label")] = value::string(us("MV Out " + std::to_string(head) + " Audio"));
+                            audioSender.data[U("subscription")][U("active")] = value::boolean(true);
                             tagGroup(audioSender, group, "Audio");
                             nmos::insert_resource(nodeModel.node_resources, std::move(audioSender));
                             auto audioConnection = nmos::make_connection_mxl_sender(us(impl_->ids.audioSender(head)), domain, us(audioId));
                             audioConnection.data[U("active")][U("master_enable")] = value::boolean(true);
                             audioConnection.data[U("active")][U("transport_params")][0][U("mxl_domain_id")] = value::string(domain);
                             audioConnection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = value::string(us(audioId));
+                            audioConnection.data[U("staged")][U("master_enable")] = value::boolean(true);
+                            audioConnection.data[U("staged")][U("transport_params")][0][U("mxl_domain_id")] = value::string(domain);
+                            audioConnection.data[U("staged")][U("transport_params")][0][U("mxl_flow_id")] = value::string(us(audioId));
                             nmos::insert_resource(nodeModel.connection_resources, std::move(audioConnection));
                         }
                     }
