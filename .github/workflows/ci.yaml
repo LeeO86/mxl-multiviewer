@@ -128,6 +128,9 @@ jobs:
       - name: Integration (audio of every output frame rate)
         run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/audio_commit.py build/mxl-multiviewer build/mxl-mv-writer build/mxl-mv-sample
 
+      - name: Integration (switching a large flow does not stop the output)
+        run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/sender_switch.py build/mxl-multiviewer
+
       - name: Integration (clean-up only in the own domain)
         run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/own_domain.py build/mxl-multiviewer build/mxl-mv-writer
 

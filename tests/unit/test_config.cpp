@@ -601,6 +601,79 @@ TEST_CASE("a state file that cannot be written keeps its old content")
     CHECK(readFile(path) == "second");
 }
 
+TEST_CASE("saved settings: bad values are left out, the others count, a pair that needs each other stays")
+{
+    std::string const dir = "/tmp/mv-saved-test";
+    std::filesystem::create_directories(dir);
+    for (char const* name : {"/config.json", "/config.json.old", "/settings.json"})
+    {
+        std::filesystem::remove(dir + name);
+    }
+    std::ofstream(dir + "/config.json") << R"({"MV_HOLD_MS":"4321"})";
+    std::ofstream(dir + "/settings.json")
+        << R"({"MV_AUDIO_FOLLOW":"20","MV_MAX_INPUTS":"32","MV_HOLD_MS":"2222","WEB_PORT":"9999","MV_STATE_DIR":"/elsewhere","TSL_TCP_PORT":"x"})";
+    ConfigStore store({{"NMOS_ENABLE", "false"}, {"MV_BACKEND", "cpu"}, {"MV_STATE_DIR", dir}}, std::nullopt);
+    store.openSaved(dir, [](Config const& config) {
+        if (config.webPort == 9999)
+        {
+            throw ConfigError("WEB_PORT 9999 is in use");
+        }
+    });
+    auto const config = store.effectiveConfig();
+    CHECK(config.holdMs == 2222);
+    CHECK(config.maxInputs == 32);
+    CHECK(config.audioFollow == 20);
+    CHECK(config.stateDir == dir);
+    CHECK(config.webPort == 8110);
+    auto const ignored = store.ignored();
+    CHECK(ignored.size() == 3);
+    CHECK(ignored.at("WEB_PORT").error == "WEB_PORT 9999 is in use");
+    CHECK(ignored.at("TSL_TCP_PORT").value == "x");
+    CHECK(ignored.count("MV_STATE_DIR") == 1);
+    CHECK(std::filesystem::exists(dir + "/config.json.old"));
+    CHECK_FALSE(store.editable("STATE_DIR"));
+    // A save keeps the ignored values in the file, except the one it changes.
+    CHECK(std::holds_alternative<ConfigStore::UpdateResult>(store.update({{"WEB_PORT", std::nullopt}})));
+    std::ifstream in(dir + "/settings.json");
+    std::string const text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(text.find("WEB_PORT") == std::string::npos);
+    CHECK(text.find("TSL_TCP_PORT") != std::string::npos);
+    CHECK(store.ignored().size() == 2);
+}
+
+TEST_CASE("the registry is a host name or an address")
+{
+    for (char const* good : {"", "registry.example.com", "192.0.2.1", "[2001:db8::1]", "2001:db8::1", "my_registry"})
+    {
+        CAPTURE(good);
+        CHECK_NOTHROW((void)loadConfig({{"NMOS_REGISTRY_ADDRESS", good}}, {}));
+    }
+    for (char const* bad : {"/proc/x", "{}", "192.0.2.1 "})
+    {
+        CAPTURE(bad);
+        CHECK_THROWS_AS((void)loadConfig({{"NMOS_REGISTRY_ADDRESS", bad}}, {}), ConfigError);
+        CHECK_NOTHROW((void)loadConfig({{"NMOS_REGISTRY_ADDRESS", bad}, {"NMOS_ENABLE", "false"}}, {}));
+    }
+}
+
+TEST_CASE("a bad value in MV_CONFIG_FILE names the file")
+{
+    std::string const path = "/tmp/mv-config-file-test.json";
+    std::ofstream(path) << R"({"MV_AUDIO_FOLLOW":"8"})";
+    ConfigStore const store({{"MV_CONFIG_FILE", path}, {"MV_MAX_INPUTS", "4"}, {"NMOS_ENABLE", "false"}}, std::nullopt);
+    std::string error;
+    try
+    {
+        (void)store.effectiveConfig();
+    }
+    catch (ConfigError const& ex)
+    {
+        error = ex.what();
+    }
+    CHECK(error.find("MV_AUDIO_FOLLOW") != std::string::npos);
+    CHECK(error.find(path) != std::string::npos);
+}
+
 TEST_CASE("an import names the pictures that are not here; /widgets only takes GET")
 {
     auto const dir = std::string("/tmp/mv-import-test");
@@ -637,6 +710,8 @@ TEST_CASE("uuid v5 ids")
     CHECK(ids.videoReceiver(1) != ids.audioReceiver(1));
     CHECK(isUuid(ids.node));
     CHECK_FALSE(isUuid("not-a-uuid"));
+    CHECK(canonicalUuid("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA") == "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    CHECK(canonicalUuid("not-a-uuid") == "not-a-uuid");
 }
 
 TEST_CASE("tai index rounding matches MXL")

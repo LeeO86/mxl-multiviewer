@@ -18,7 +18,7 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | CFG-6 | met | `MXL_HISTORY_DURATION_NS` and `STATE_DIR` are read next to the older `MV_` names (`tests/unit/test_config.cpp`). |
 | CFG-7 | met | There are no secrets; the export says `"secrets": false`. |
 | CFG-8 | met | Nothing is fetched at start. Pictures from URLs use the proxy and `no_proxy` (README). |
-| CFG-9 | met | The environment wins over `config.json`; `routes.json` and `layouts.json` hold no identity, address or port. |
+| CFG-9 | met | The environment wins over `settings.json`, and an import leaves the identity out; `routes.json` and `layouts.json` hold no identity, address or port. |
 | MXL-1 | met | `src/domain/scan.cpp`: one scan per second for all readers, and at once for a domain that is not in it; two domains with one id: the one with the flow, then the original (the reader fix of this release, `tests/unit/test_config.cpp`). |
 | MXL-2 | met | `Engine` creates the domain; `tests/integration/mosaic.sh`. |
 | MXL-3 | met | Without a configured id: log `domain_id_mismatch`, the file stays (SPECIFICATION §5.2). With one: MXL-4. |

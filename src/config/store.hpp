@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -30,8 +31,21 @@ public:
     [[nodiscard]] std::optional<std::string> effectiveValue(std::string const& key) const;
     [[nodiscard]] bool hasFileLayer() const;
     [[nodiscard]] std::optional<std::string> filePath() const;
-    // Used when MV_CONFIG_FILE is unset. The path is the file layer, not an environment override.
-    void ensureFile(std::string path);
+    // Without MV_CONFIG_FILE: the settings saved in the UI, in settings.json in the state directory. Versions up to
+    // 1.5.0 saved to config.json and never read it at the start; such a file is put aside and does not count.
+    // A saved value with which the configuration is not valid, or `check` throws, is ignored: a saved setting
+    // must not keep the user from the UI that can repair it.
+    void openSaved(std::string const& stateDir, std::function<void(Config const&)> const& check);
+    struct Ignored
+    {
+        std::string value;
+        std::string error;
+    };
+    [[nodiscard]] std::map<std::string, Ignored> ignored() const;
+    // The names of the settings that come from the file.
+    [[nodiscard]] std::vector<std::string> fromFile() const;
+    // Whether the setting can be saved to the file: not when the environment sets it.
+    [[nodiscard]] bool editable(std::string const& key) const;
     [[nodiscard]] std::string renderEnvBlock() const;
     // The layout the environment pins head `head` to at start (§6.1): MV_OUT<h>_LAYOUT, else
     // MV_ACTIVE_LAYOUT, when set in the environment (not the file).
@@ -56,5 +70,8 @@ private:
     std::optional<std::string> filePath_;
     mutable std::mutex mutex_;
     std::map<std::string, std::string> file_;
+    // The file is settings.json, not MV_CONFIG_FILE.
+    bool saved_ = false;
+    std::map<std::string, Ignored> ignored_;
 };
 } // namespace mv

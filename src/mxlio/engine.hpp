@@ -24,6 +24,10 @@ struct RouteState
     std::string senderId;
 };
 
+// Throws ConfigError when the output directory is a mirror, or belongs to another domain than the configured
+// one. Writes nothing.
+void checkOutputDomain(Config const& config);
+
 class Engine
 {
 public:
@@ -32,15 +36,12 @@ public:
 
     void start();
     void stop();
-    // Before the NMOS node starts: throws ConfigError when the output directory is a mirror, or belongs to
-    // another domain than the configured one. Writes nothing.
-    void checkOutputDomain();
     // Deletes this process's output domain directory. Refuses the scan root and mirror domains.
     void removeOwnDomain();
     void setRoute(int input, bool video, bool enable, std::string domainId, std::string flowId, std::string senderId);
     // IS-05 master_enable of an output's sender: false stops writing its flow and removes it, true writes it again.
-    // Kept in senders.json. Without NMOS every sender is on, because nothing could switch it on again.
-    void setSender(int head, bool video, bool enable);
+    // `client` is for the log. Kept in senders.json. Without NMOS every sender is on, because nothing could switch it on again.
+    void setSender(int head, bool video, bool enable, std::string const& client);
     [[nodiscard]] bool senderEnabled(int head, bool video) const;
     [[nodiscard]] std::string domainId() const;
     // Routes that are enabled or name a flow (a copy, taken under the route lock).

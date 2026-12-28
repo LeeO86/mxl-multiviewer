@@ -2,8 +2,11 @@
 
 #include "util/atomicfile.hpp"
 #include "util/jsonutil.hpp"
+#include "util/logging.hpp"
 
+#include <filesystem>
 #include <fstream>
+#include <utility>
 
 namespace mv
 {
@@ -95,25 +98,133 @@ void ConfigStore::loadFile()
     }
 }
 
-void ConfigStore::ensureFile(std::string path)
+void ConfigStore::openSaved(std::string const& stateDir, std::function<void(Config const&)> const& check)
 {
     std::lock_guard lock{mutex_};
     if (filePath_)
     {
         return;
     }
-    filePath_ = std::move(path);
-    std::ifstream probe(*filePath_);
-    if (probe)
+    std::error_code ec;
+    if (auto const old = stateDir + "/config.json"; std::filesystem::exists(old, ec))
+    {
+        auto kept = old + ".old";
+        for (int i = 2; std::filesystem::exists(kept, ec); ++i)
+        {
+            kept = old + ".old" + std::to_string(i);
+        }
+        std::filesystem::rename(old, kept, ec);
+        logWarn("old_settings_put_aside", {{"file", old}, {"kept_as", ec ? old : kept}, {"reason", "saved by 1.5.0 or older, which did not use it at the start"}});
+    }
+    saved_ = true;
+    filePath_ = stateDir + "/settings.json";
+    if (!std::filesystem::exists(*filePath_, ec))
+    {
+        return;
+    }
+    auto const ignore = [&](std::string const& key, std::string const& value, std::string const& error) {
+        ignored_[key] = {value, error};
+        logError("saved_setting_ignored", {{"file", *filePath_}, {"setting", key}, {"error", error}});
+    };
+    try
     {
         loadFile();
     }
+    catch (ConfigError const& ex)
+    {
+        logError("saved_settings_ignored", {{"file", *filePath_}, {"error", ex.what()}});
+        return;
+    }
+    if (auto const it = file_.find("MV_STATE_DIR"); it != file_.end())
+    {
+        ignore(it->first, it->second, "this file is in the state directory, so it cannot name another one");
+        file_.erase(it);
+    }
+    auto const problem = [&](std::map<std::string, std::string> const& values) -> std::optional<std::string> {
+        try
+        {
+            check(loadConfig(env_, values));
+            return std::nullopt;
+        }
+        catch (std::exception const& ex)
+        {
+            return ex.what();
+        }
+    };
+    // Without a saved setting it does not start either: that is for the environment to repair.
+    if (!problem(file_) || problem({}))
+    {
+        return;
+    }
+    // One after the other, and again while that helps, because one setting can need another one.
+    auto left = std::exchange(file_, {});
+    std::map<std::string, std::string> errors;
+    for (bool more = true; more;)
+    {
+        more = false;
+        for (auto it = left.begin(); it != left.end();)
+        {
+            auto next = file_;
+            next.insert(*it);
+            if (auto const error = problem(next))
+            {
+                errors[it->first] = *error;
+                ++it;
+                continue;
+            }
+            file_ = std::move(next);
+            it = left.erase(it);
+            more = true;
+        }
+    }
+    for (auto const& [key, value] : left)
+    {
+        ignore(key, value, errors[key]);
+    }
+}
+
+std::map<std::string, ConfigStore::Ignored> ConfigStore::ignored() const
+{
+    std::lock_guard lock{mutex_};
+    return ignored_;
+}
+
+std::vector<std::string> ConfigStore::fromFile() const
+{
+    std::lock_guard lock{mutex_};
+    std::vector<std::string> out;
+    for (auto const& [key, value] : file_)
+    {
+        if (!inEnvironment(key))
+        {
+            out.push_back(key);
+        }
+    }
+    return out;
+}
+
+bool ConfigStore::editable(std::string const& key) const
+{
+    auto const name = canonicalSetting(key);
+    return !inEnvironment(name) && !(saved_ && name == "MV_STATE_DIR");
 }
 
 Config ConfigStore::effectiveConfig() const
 {
     std::lock_guard lock{mutex_};
-    return loadConfig(env_, file_);
+    try
+    {
+        return loadConfig(env_, file_);
+    }
+    catch (ConfigError const& ex)
+    {
+        if (!file_.empty())
+        {
+            loadConfig(env_, {}); // throws when the environment is the reason
+            throw ConfigError(std::string(ex.what()) + " (set in " + *filePath_ + ")");
+        }
+        throw;
+    }
 }
 
 bool ConfigStore::inEnvironment(std::string const& name) const
@@ -227,6 +338,10 @@ std::map<std::string, std::string> ConfigStore::mergedFile(std::map<std::string,
         {
             throw ConfigError(name + " is set via the environment");
         }
+        if (!editable(name))
+        {
+            throw ConfigError(name + " cannot be saved: the file with the saved settings is in that directory");
+        }
         if (!value)
         {
             next.erase(name);
@@ -250,8 +365,20 @@ std::variant<ConfigStore::UpdateResult, std::string> ConfigStore::update(std::ma
     {
         auto const next = mergedFile(changes);
         auto const cfg = loadConfig(env_, next);
-        writeFlatFile(*filePath_, next);
+        // An ignored value stays in the file until it is changed.
+        auto ignored = ignored_;
+        for (auto const& change : changes)
+        {
+            ignored.erase(canonicalSetting(change.first));
+        }
+        auto written = next;
+        for (auto const& [key, entry] : ignored)
+        {
+            written.emplace(key, entry.value);
+        }
+        writeFlatFile(*filePath_, written);
         file_ = next;
+        ignored_ = std::move(ignored);
         UpdateResult result;
         result.config = cfg;
         for (auto const& [key, value] : changes)

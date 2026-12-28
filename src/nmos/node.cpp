@@ -4,12 +4,14 @@
 #include "util/httpclient.hpp"
 #include "util/logging.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -72,6 +74,32 @@ struct NmosNode::Impl
     // The IS-04 flow of a head's video output (the caller holds the model lock).
     nmos::resource videoFlowResource(int head, std::string const& flowId, VideoFormat const& format) const;
 #endif
+    // The client of the last IS-05 request per sender id, and of the last bulk request (key ""), each with its number.
+    std::mutex clientMu;
+    std::map<std::string, std::pair<std::uint64_t, std::string>> clients;
+    std::uint64_t requests = 0;
+
+    void rememberClient(std::string const& path, std::string const& address)
+    {
+        std::string const single = "/single/senders/";
+        auto const at = path.find(single);
+        if (at != std::string::npos || path.find("/bulk/senders") != std::string::npos)
+        {
+            auto const id = at != std::string::npos ? path.substr(at + single.size(), 36) : std::string{};
+            std::lock_guard lock{clientMu};
+            clients[id] = {++requests, address};
+        }
+    }
+
+    std::string clientOf(std::string const& sender)
+    {
+        std::lock_guard lock{clientMu};
+        auto const of = [&](std::string const& id) {
+            auto const it = clients.find(id);
+            return it != clients.end() ? it->second : std::pair<std::uint64_t, std::string>{};
+        };
+        return std::max(of(""), of(sender)).second;
+    }
 
     Impl(Config cfg, RouteFn routeIn, SenderFn senderIn, SenderStateFn stateIn)
         : config(std::move(cfg))
@@ -312,6 +340,17 @@ void NmosNode::start()
                             [&] { return only(U("mxl_domain_id"), web::json::value::string(U("00000000-0000-0000-0000-000000000000"))); });
                         nmos::details::resolve_auto(leg, U("mxl_flow_id"), [&] { return only(U("mxl_flow_id"), web::json::value::null()); });
                     })
+                    // Not an authorization, everything is allowed: the only hook that sees the client of a request.
+                    .on_validate_authorization([this](nmos::experimental::scope const&) -> web::http::experimental::listener::route_handler {
+                        return [this](web::http::http_request request, web::http::http_response, utility::string_t const&,
+                                   web::http::experimental::listener::route_parameters const&) {
+                            if (request.method() == web::http::methods::PATCH || request.method() == web::http::methods::POST)
+                            {
+                                impl_->rememberClient(su(request.request_uri().path()), su(request.remote_address()));
+                            }
+                            return pplx::task_from_result(true);
+                        };
+                    })
                     .on_set_transportfile([](nmos::resource const&, nmos::resource const&, web::json::value& transportFile) { transportFile = web::json::value::null(); })
                     .on_connection_activated([this](nmos::resource const&, nmos::resource const& connection) {
                         auto const id = su(connection.id);
@@ -320,9 +359,7 @@ void NmosNode::start()
                             bool const video = id == impl_->ids.videoSender(head);
                             if (video || id == impl_->ids.audioSender(head))
                             {
-                                bool const enable = connection.data.at(U("active")).at(U("master_enable")).as_bool();
-                                impl_->onSender(head, video, enable);
-                                logInfo("nmos_sender", {{"output", std::to_string(head)}, {"kind", video ? "video" : "audio"}, {"enabled", enable ? "true" : "false"}});
+                                impl_->onSender(head, video, connection.data.at(U("active")).at(U("master_enable")).as_bool(), impl_->clientOf(id));
                                 return;
                             }
                         }

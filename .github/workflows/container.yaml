@@ -15,9 +15,10 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  # A release image is only built from a commit that passes every unit and integration test.
+  # A release image is only built from a commit that passes every unit and integration test,
+  # also when the workflow is started by hand on a tag.
   tests:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/ci.yaml
     permissions:
       contents: read
@@ -49,12 +50,15 @@ jobs:
 
       - id: version
         name: Image version
-        # A v* tag must match the version the binary reports, the CHANGELOG must have its section,
+        # A tag must be vX.Y.Z and match the version the binary reports, the CHANGELOG must have its section,
         # the attached deploy files must name its image, and a release image is never pushed twice.
         env:
           IMAGE: ${{ steps.image.outputs.name }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::${GITHUB_REF#refs/tags/} is not a version tag (vX.Y.Z)"
+            exit 1
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="${GITHUB_REF#refs/tags/v}"
             cmake="$(sed -n 's/^project(mxl-multiviewer VERSION \([0-9.]*\) .*/\1/p' CMakeLists.txt)"
             binary="$(sed -n 's/^#define MV_VERSION "\(.*\)"$/\1/p' src/version.hpp)"
@@ -66,8 +70,12 @@ jobs:
             for file in deploy/mxl-multiviewer.yaml deploy/mxl-multiviewer-gpu.yaml; do
               grep -qE "image: .*/mxl-multiviewer:${tag//./\\.}\$" "$file" || { echo "::error file=$file::the image is not version $tag"; exit 1; }
             done
-            if docker buildx imagetools inspect "${IMAGE}:${tag}" >/dev/null 2>&1; then
+            # Only the answer "not found" lets the push go on, not a network or login error.
+            if answer="$(docker buildx imagetools inspect "${IMAGE}:${tag}" 2>&1)"; then
               echo "::error::${IMAGE}:${tag} already exists; a release tag is never moved (tag a new version instead)"
+              exit 1
+            elif [[ "$answer" != *"${IMAGE}:${tag}: not found"* ]]; then
+              echo "::error::cannot tell whether ${IMAGE}:${tag} exists: ${answer}"
               exit 1
             fi
             echo "version=$tag" >> "$GITHUB_OUTPUT"
@@ -82,7 +90,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=raw,value=nightly-dev,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
-            type=sha,prefix=git-
+            type=sha,prefix=git-,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
           flavor: |
             latest=false
           labels: |

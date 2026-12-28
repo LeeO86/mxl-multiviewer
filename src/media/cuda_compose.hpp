@@ -152,6 +152,8 @@ std::shared_ptr<CudaOverlay const> cudaUploadOverlay(std::shared_ptr<CudaOverlay
 // Unlock the MXL grain memory the calling thread passed to the functions here. Call it
 // before releasing that MXL reader or writer.
 void cudaReleaseHostMemory();
+// The same in two steps: the memory is unlocked when the result is destroyed, on any thread.
+std::shared_ptr<void> cudaDetachHostMemory();
 
 // Scale, composite, blend, and pack on the device. `v210Out` receives one packed frame.
 CudaComposeStatus cudaComposeFrame(CudaComposeDesc const& desc);

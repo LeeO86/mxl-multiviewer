@@ -1659,6 +1659,11 @@ std::shared_ptr<CudaOverlay const> cudaUploadOverlay(std::shared_ptr<CudaOverlay
 
 void cudaReleaseHostMemory()
 {
+    cudaDetachHostMemory();
+}
+
+std::shared_ptr<void> cudaDetachHostMemory()
+{
     // No queued copy may still use the memory when it is unlocked.
     auto& up = uploader();
     if (up.ready)
@@ -1671,6 +1676,10 @@ void cudaReleaseHostMemory()
         cudaStreamSynchronize(gpu.copy);
         cudaStreamSynchronize(gpu.compute);
     }
-    hostMemory().release();
+    auto detached = std::make_shared<HostMemory>();
+    auto& memory = hostMemory();
+    detached->locked.swap(memory.locked);
+    memory.release();
+    return detached;
 }
 } // namespace mv

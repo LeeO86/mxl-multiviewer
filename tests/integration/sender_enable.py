@@ -145,6 +145,8 @@ def main():
 
         expect("two readers have the flow", wait_for(lambda: readers("running"), 5) is not None, get("/api/v1/inputs"))
         expect("PATCH false", patch(video, False) == 200)
+        with open(work + "/mv.log") as text:
+            expect("the log names the sender and the client", any("sender_disabled" in line and video in line and "127.0.0.1" in line for line in text))
         agree("video 1 off, the others go on", [video])
         frames = get("/api/v1/outputs")["outputs"]
         time.sleep(1)
