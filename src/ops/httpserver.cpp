@@ -22,6 +22,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace mv
@@ -38,6 +39,11 @@ constexpr std::size_t kMaxWebSocketQueue = 1024u * 1024u;
 constexpr int kWebSocketSendBuffer = 256 * 1024;
 // A plain HTTP connection that sends or takes nothing for this long is closed.
 constexpr auto kIdleTimeout = std::chrono::seconds(30);
+// With this many open connections the quietest one makes room for the next. Below the usual limit of 1024 open
+// files, so that idle clients never keep the probes out.
+constexpr int kMaxConnections = 256;
+// New connections taken per pass, so that the closed ones really go in between.
+constexpr int kMaxAccepts = 64;
 
 std::string lower(std::string text)
 {
@@ -288,6 +294,31 @@ struct HttpServer::Impl
         conn.closeAfterWrite = true;
     }
 
+    // With kMaxConnections open, closes one for the next (under connMu; loop() erases it): one without a request
+    // before one that is sending or waiting for its answer, a WebSocket last, and of those the quietest.
+    void dropQuietest()
+    {
+        auto const rank = [](Conn const& conn) { return std::tuple(conn.websocket, !conn.in.empty() || !conn.out.empty(), conn.lastActivity); };
+        int open = 0;
+        Conn* quietest = nullptr;
+        for (auto& conn : conns)
+        {
+            if (conn.dead)
+            {
+                continue;
+            }
+            ++open;
+            if (quietest == nullptr || rank(conn) < rank(*quietest))
+            {
+                quietest = &conn;
+            }
+        }
+        if (open >= kMaxConnections)
+        {
+            quietest->dead = true;
+        }
+    }
+
     void loop()
     {
         std::vector<pollfd> fds;
@@ -323,16 +354,22 @@ struct HttpServer::Impl
             }
             if ((fds[0].revents & POLLIN) != 0)
             {
-                for (;;)
+                for (int taken = 0; taken < kMaxAccepts; ++taken)
                 {
                     int const fd = ::accept(listenFd, nullptr, nullptr);
                     if (fd < 0)
                     {
+                        if (errno == EMFILE || errno == ENFILE)
+                        {
+                            // No file left: poll() would return at once, again and again.
+                            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                        }
                         break;
                     }
                     setNonBlocking(fd);
                     auto peer = peerAddress(fd);
                     std::lock_guard lock{connMu};
+                    dropQuietest();
                     auto& conn = conns.emplace_back();
                     conn.fd = fd;
                     conn.peer = std::move(peer);
