@@ -637,6 +637,8 @@ TEST_CASE("uuid v5 ids")
     CHECK(ids.videoReceiver(1) != ids.audioReceiver(1));
     CHECK(isUuid(ids.node));
     CHECK_FALSE(isUuid("not-a-uuid"));
+    CHECK(canonicalUuid("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA") == "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    CHECK(canonicalUuid("not-a-uuid") == "not-a-uuid");
 }
 
 TEST_CASE("tai index rounding matches MXL")

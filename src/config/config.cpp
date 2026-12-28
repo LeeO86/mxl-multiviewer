@@ -1,6 +1,7 @@
 #include "config/config.hpp"
 
 #include "util/jsonutil.hpp"
+#include "util/uuid.hpp"
 
 #include <ifaddrs.h>
 #include <arpa/inet.h>
@@ -662,7 +663,7 @@ Config loadConfig(std::map<std::string, std::string> const& env, std::map<std::s
     }
     cfg.scanPath = raw("MXL_DOMAIN_SCAN_PATH");
     cfg.outputDomainDir = raw("MV_OUTPUT_DOMAIN_DIR");
-    cfg.outputDomainId = raw("MV_OUTPUT_DOMAIN_ID");
+    cfg.outputDomainId = canonicalUuid(raw("MV_OUTPUT_DOMAIN_ID"));
     cfg.stateDir = raw("MV_STATE_DIR");
     if (cfg.stateDir.empty())
     {

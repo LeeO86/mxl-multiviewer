@@ -140,7 +140,7 @@ int main(int argc, char** argv)
         mv::NmosNode node(config, [&](int input, bool video, bool enable, std::string domain, std::string flow, std::string sender) {
             engine.setRoute(input, video, enable, std::move(domain), std::move(flow), std::move(sender));
         },
-            [&](int head, bool video, bool enable) { engine.setSender(head, video, enable); },
+            [&](int head, bool video, bool enable, std::string const& client) { engine.setSender(head, video, enable, client); },
             [&](int head, bool video) { return engine.senderEnabled(head, video); });
         engine.setFlowCallback([&](int head, std::string const& videoFlow, std::string const& audioFlow, mv::VideoFormat const& format) {
             node.updateOutputFlow(head, videoFlow, audioFlow, format);
