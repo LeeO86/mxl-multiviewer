@@ -48,6 +48,8 @@ public:
 
 private:
     void loadFile();
+    // By its own name or its second one.
+    [[nodiscard]] bool inEnvironment(std::string const& name) const;
     [[nodiscard]] std::map<std::string, std::string> mergedFile(std::map<std::string, std::optional<std::string>> const& changes) const;
 
     std::map<std::string, std::string> env_;

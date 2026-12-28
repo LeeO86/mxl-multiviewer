@@ -426,15 +426,35 @@ std::vector<SettingDef> const& settingSchema()
     return schema;
 }
 
+char const* settingAlias(std::string const& key)
+{
+    static std::map<std::string, char const*> const aliases{{"MV_OUTPUT_DOMAIN_DIR", "MXL_OUTPUT_DOMAIN_DIR"},
+        {"MV_OUTPUT_DOMAIN_ID", "MXL_OUTPUT_DOMAIN_ID"}, {"MV_HISTORY_DURATION_NS", "MXL_HISTORY_DURATION_NS"}, {"MV_STATE_DIR", "STATE_DIR"}};
+    auto const it = aliases.find(key);
+    return it == aliases.end() ? nullptr : it->second;
+}
+
+void requireOneValue(std::map<std::string, std::string> const& values)
+{
+    for (char const* key : {"MV_HISTORY_DURATION_NS", "MV_STATE_DIR"})
+    {
+        auto const own = values.find(key);
+        auto const alias = values.find(settingAlias(key));
+        if (own != values.end() && alias != values.end() && own->second != alias->second)
+        {
+            throw ConfigError(own->first + " and " + alias->first + " are two names of one setting and have different values");
+        }
+    }
+}
+
 std::string canonicalSetting(std::string const& key)
 {
-    if (key == "MXL_OUTPUT_DOMAIN_DIR")
+    for (auto const& def : settingSchema())
     {
-        return "MV_OUTPUT_DOMAIN_DIR";
-    }
-    if (key == "MXL_OUTPUT_DOMAIN_ID")
-    {
-        return "MV_OUTPUT_DOMAIN_ID";
+        if (char const* alias = settingAlias(def.name); alias != nullptr && key == alias)
+        {
+            return def.name;
+        }
     }
     return key;
 }
@@ -597,6 +617,7 @@ Config loadConfig(std::map<std::string, std::string> const& env, std::map<std::s
             throw ConfigError("unknown config key " + key);
         }
     }
+    requireOneValue(env);
     auto raw = [&](char const* key) {
         char const* fallback = nullptr;
         for (auto const& def : settingSchema())
@@ -607,15 +628,7 @@ Config loadConfig(std::map<std::string, std::string> const& env, std::map<std::s
                 break;
             }
         }
-        char const* alias = nullptr;
-        if (std::string(key) == "MV_OUTPUT_DOMAIN_DIR")
-        {
-            alias = "MXL_OUTPUT_DOMAIN_DIR";
-        }
-        else if (std::string(key) == "MV_OUTPUT_DOMAIN_ID")
-        {
-            alias = "MXL_OUTPUT_DOMAIN_ID";
-        }
+        char const* alias = settingAlias(key);
         if (auto const it = env.find(key); it != env.end())
         {
             return it->second;
