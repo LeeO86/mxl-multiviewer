@@ -1,5 +1,29 @@
 # Changelog
 
+## [Unreleased]
+
+An input stayed on NO SIGNAL for ever after its flow was replaced, in four cases.
+
+- The last grain of the old flow was invalid (a sender that lost its own input, or a mirror with a gap): the multiviewer read that grain again and again and never noticed the new flow.
+- The new flow had a lower grain rate (for example 50p to 25p): it waited for a grain number that only the old flow would have reached.
+- A re-route to another domain whose directory name is the beginning of the current one (`mv10` to `mv1`): it looked for the flow in the old directory (`flow_not_found`).
+- The source moved from an origin to its mirror (or back) while both directories with the same domain id were on the host: the files of the dead flow stay on disk, and the multiviewer kept reading them. After 1 s without new data it now looks for another directory with this id whose flow is alive, and takes it (log `input_flow_moved`).
+- In the first two cases an unchanged IS-05 activation did not help. Now the new flow is opened at once.
+- The sound of a replaced flow came back only after `MV_HOLD_MS` (about 1 s with the default, 5 s with `MV_HOLD_MS=5000`), and the meter stood still until then. The new audio flow is now opened after about 0.2 s, whatever the hold time.
+- A source that comes back after a long time is shown within 3 s (the longest pause between two tries is 2 s, was 5 s).
+- When a mirror carries the domain id of its origin, the domain that holds the routed flow is used, then the one where the flow is alive, then the original.
+- Dead flow files that were copied into place: MXL calls them invalid after every open, so each input opened them again about 25 times a second, with a log line each, and the audio showed the old level as `running`. The reader now tries again every 2 s without counting, and sound is `running` only when new samples really arrive.
+- A copy of the flow found earlier in another directory is forgotten once data comes from elsewhere, so its dead files no longer take the input away from the live source.
+- The readers share one scan of the domain directories per second. Before, every reader read every `domain_def.json` at every pass: 16 inputs with 50 more domains on the host cost three cores, now a third of one (lab, CPU backend, small raster).
+- A request with very deep JSON could end the process. JSON with more than 64 levels is now refused (HTTP 400).
+- `NMOS_PORT` in use by another process: the multiviewer went on without a Node API. It now ends with exit code 75, as for the other ports.
+- About 1000 idle connections kept `/livez` and `/readyz` from answering. The web server now keeps at most 256 connections. For a new one it closes the quietest idle one; a request in progress and WebSockets go last.
+- A start that failed because of a used port could crash instead of ending with exit code 75.
+- With `MXL_CLEANUP_ON_EXIT=true` and two multiviewers with the same settings for a moment (the new one starts before the old one has ended), the one that stopped deleted the output domain of the other. The domain now stays while another process writes a flow in it (log `domain_cleanup_skipped`). A domain that is missing is made again before the next flow.
+- New metrics: `mxl_multiviewer_input_missing_grains_total{input}` (skipped or invalid grains) and `mxl_multiviewer_input_flow_reopens_total{input,kind}` (the flow was replaced and opened again; log `input_flow_recreated`).
+- New `tests/integration/port_taken.py` and `tests/integration/domain_overlap.py` (CI).
+- New `tests/integration/reopen.py` (CI): 21 cases for video and audio, 9 of them again with `MV_HOLD_MS=5000`. The new source has another picture and another audio level, and both must be there within 3 s. 1.4.7 fails the cases above, this version passes all.
+
 ## 1.4.7
 
 The web server no longer hangs when one browser reads the UI updates too slowly.

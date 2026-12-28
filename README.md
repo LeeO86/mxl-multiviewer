@@ -283,6 +283,8 @@ Clock tiles with local time use `MV_TIMEZONE` (an IANA name such as `Europe/Zuri
 ./build/unit-tests
 MXL_LIB_DIR=/opt/mxl/lib tests/integration/mosaic.sh \
   build/mxl-multiviewer build/mxl-mv-writer build/mxl-mv-sample
+LD_LIBRARY_PATH=/opt/mxl/lib tests/integration/reopen.py \
+  build/mxl-multiviewer build/mxl-mv-writer build/mxl-mv-sample
 MXL_LIB_DIR=/opt/mxl/lib MEDIAMTX_BIN=/path/to/mediamtx tests/integration/preview.sh build/mxl-multiviewer
 tests/nmos/amwa.sh   # IS-04-01, IS-05-01, IS-05-02; needs Docker, not default CI
 ```
