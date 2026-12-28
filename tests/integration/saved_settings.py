@@ -133,6 +133,42 @@ attempt("a port in use and the id of another domain", lambda: expect("both are s
         MV_OUTPUT_DOMAIN_DIR=work + "/mxl/foreign")
 taken.close()
 
+# The default port is taken, which is the reason for the saved one, and another saved value is bad.
+try:
+    default = socket.create_server(("", 8110))
+except OSError:
+    default = None  # taken by another program: the same case
+os.makedirs(work + "/h")
+with open(work + "/h/settings.json", "w") as out:
+    json.dump({"WEB_PORT": str(WEB), "MV_AUDIO_FOLLOW": "8", "MV_HOLD_MS": "2222", "FROM_A_LATER_VERSION": "1"}, out)
+
+
+def rescued():
+    in_use("the saved port and the other good value count", 2222, "1920x1080p50")
+    expect("only the bad ones are ignored", set(ignored()) == {"MV_AUDIO_FOLLOW", "FROM_A_LATER_VERSION"}, ignored())
+    call("/api/v1/config", {"FROM_A_LATER_VERSION": None})
+    expect("an unknown one can be removed", set(ignored()) == {"MV_AUDIO_FOLLOW"}, ignored())
+
+
+attempt("the default port is taken", rescued, name="h", WEB_PORT=None, MV_MAX_INPUTS="4")
+if default:
+    default.close()
+
+os.makedirs(work + "/i")
+with open(work + "/i/settings.json", "w") as out:
+    out.write('{"MV_HOLD_MS": "2222",')
+
+
+def unreadable():
+    expect("a file that is no JSON is shown", set(ignored()) == {"settings.json"}, ignored())
+    call("/api/v1/config", {"MV_HOLD_MS": "3333"})
+    expect("a save clears it", not ignored(), ignored())
+
+
+attempt("a file that is no JSON", unreadable, name="i")
+expect("it is kept under another name", os.path.exists(work + "/i/settings.json.broken"), os.listdir(work + "/i"))
+attempt("a restart", lambda: in_use("the new file counts", 3333, "1920x1080p50"), name="i")
+
 
 # The export of A in B.
 def ids():

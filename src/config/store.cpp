@@ -52,6 +52,25 @@ void writeFlatFile(std::string const& path, std::map<std::string, std::string> c
 }
 } // namespace
 
+namespace
+{
+// Renames the file to `name`, or to `name`2, `name`3 when that exists. The new name; empty when it did not work.
+std::string putAside(std::string const& path, std::string const& name)
+{
+    std::error_code ec;
+    auto kept = name;
+    for (int i = 2; std::filesystem::exists(kept, ec); ++i)
+    {
+        kept = name + std::to_string(i);
+    }
+    std::filesystem::rename(path, kept, ec);
+    return ec ? std::string{} : kept;
+}
+
+// The entry in the list of ignored settings for a file that cannot be read.
+constexpr char const* kWholeFile = "settings.json";
+} // namespace
+
 char const* settingSourceName(SettingSource source)
 {
     switch (source)
@@ -108,13 +127,8 @@ void ConfigStore::openSaved(std::string const& stateDir, std::function<void(Conf
     std::error_code ec;
     if (auto const old = stateDir + "/config.json"; std::filesystem::exists(old, ec))
     {
-        auto kept = old + ".old";
-        for (int i = 2; std::filesystem::exists(kept, ec); ++i)
-        {
-            kept = old + ".old" + std::to_string(i);
-        }
-        std::filesystem::rename(old, kept, ec);
-        logWarn("old_settings_put_aside", {{"file", old}, {"kept_as", ec ? old : kept}, {"reason", "saved by 1.5.0 or older, which did not use it at the start"}});
+        auto const kept = putAside(old, old + ".old");
+        logWarn("old_settings_put_aside", {{"file", old}, {"kept_as", kept.empty() ? old : kept}, {"reason", "saved by 1.5.0 or older, which did not use it at the start"}});
     }
     saved_ = true;
     filePath_ = stateDir + "/settings.json";
@@ -132,7 +146,7 @@ void ConfigStore::openSaved(std::string const& stateDir, std::function<void(Conf
     }
     catch (ConfigError const& ex)
     {
-        logError("saved_settings_ignored", {{"file", *filePath_}, {"error", ex.what()}});
+        ignore(kWholeFile, "", ex.what());
         return;
     }
     if (auto const it = file_.find("MV_STATE_DIR"); it != file_.end())
@@ -140,10 +154,14 @@ void ConfigStore::openSaved(std::string const& stateDir, std::function<void(Conf
         ignore(it->first, it->second, "this file is in the state directory, so it cannot name another one");
         file_.erase(it);
     }
-    auto const problem = [&](std::map<std::string, std::string> const& values) -> std::optional<std::string> {
+    auto const problem = [&](std::map<std::string, std::string> const& values, bool withCheck = true) -> std::optional<std::string> {
         try
         {
-            check(loadConfig(env_, values));
+            auto const config = loadConfig(env_, values);
+            if (withCheck)
+            {
+                check(config);
+            }
             return std::nullopt;
         }
         catch (std::exception const& ex)
@@ -151,31 +169,43 @@ void ConfigStore::openSaved(std::string const& stateDir, std::function<void(Conf
             return ex.what();
         }
     };
-    // Without a saved setting it does not start either: that is for the environment to repair.
-    if (!problem(file_) || problem({}))
+    // An environment that is not valid by itself is not for the saved settings to repair. A default port that is in
+    // use can be: that may be the reason for a saved port.
+    if (!problem(file_) || problem({}, false))
     {
         return;
     }
     // One after the other, and again while that helps, because one setting can need another one.
-    auto left = std::exchange(file_, {});
+    auto const all = file_;
+    auto left = all;
     std::map<std::string, std::string> errors;
-    for (bool more = true; more;)
-    {
-        more = false;
-        for (auto it = left.begin(); it != left.end();)
+    auto const pick = [&](bool withCheck) {
+        file_.clear();
+        left = all;
+        for (bool more = true; more;)
         {
-            auto next = file_;
-            next.insert(*it);
-            if (auto const error = problem(next))
+            more = false;
+            for (auto it = left.begin(); it != left.end();)
             {
-                errors[it->first] = *error;
-                ++it;
-                continue;
+                auto next = file_;
+                next.insert(*it);
+                if (auto const error = problem(next, withCheck))
+                {
+                    errors[it->first] = *error;
+                    ++it;
+                    continue;
+                }
+                file_ = std::move(next);
+                it = left.erase(it);
+                more = true;
             }
-            file_ = std::move(next);
-            it = left.erase(it);
-            more = true;
         }
+    };
+    pick(true);
+    if (problem(file_))
+    {
+        // No choice of saved settings makes the start possible, so they are not the reason: leave out invalid ones only.
+        pick(false);
     }
     for (auto const& [key, value] : left)
     {
@@ -330,6 +360,12 @@ std::map<std::string, std::string> ConfigStore::mergedFile(std::map<std::string,
     for (auto const& [key, value] : changes)
     {
         auto const name = canonicalSetting(key);
+        // An ignored one can always be removed, also when this version does not know it.
+        if (!value && ignored_.count(name) != 0)
+        {
+            next.erase(name);
+            continue;
+        }
         if (!knownSetting(name))
         {
             throw ConfigError("unknown config key " + key);
@@ -370,6 +406,16 @@ std::variant<ConfigStore::UpdateResult, std::string> ConfigStore::update(std::ma
         for (auto const& change : changes)
         {
             ignored.erase(canonicalSetting(change.first));
+        }
+        if (ignored_.count(kWholeFile) != 0)
+        {
+            auto const kept = putAside(*filePath_, *filePath_ + ".broken");
+            if (kept.empty())
+            {
+                throw ConfigError("cannot keep the unreadable file " + *filePath_ + " under another name");
+            }
+            logWarn("broken_settings_put_aside", {{"file", *filePath_}, {"kept_as", kept}});
+            ignored.erase(kWholeFile);
         }
         auto written = next;
         for (auto const& [key, entry] : ignored)

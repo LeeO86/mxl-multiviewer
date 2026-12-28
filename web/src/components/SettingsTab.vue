@@ -201,7 +201,7 @@ onMounted(async () => {
       values go into the configuration file and apply when the multiviewer starts. RESTART marks the settings the specification says need a restart.
     </p>
     <p v-for="s in ignored" :key="s.key" class="msg err">
-      <code>{{ s.key }}</code> = <code>{{ s.value }}</code> in {{ file }} is not used: {{ s.error }}. Save another value or remove it.
+      <code>{{ s.key }}</code><template v-if="s.value"> = <code>{{ s.value }}</code></template> in {{ file }} is not used: {{ s.error }}. Save another value or remove it.
       <button class="btn small secondary" @click="edits[s.key] = null">Remove</button>
     </p>
     <div class="actions" style="margin-top: 0">

@@ -641,6 +641,18 @@ TEST_CASE("saved settings: bad values are left out, the others count, a pair tha
     CHECK(store.ignored().size() == 2);
 }
 
+TEST_CASE("saved settings: a start that no saved value can repair leaves out the invalid ones only")
+{
+    std::string const dir = "/tmp/mv-saved-test2";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir + "/settings.json") << R"({"MV_HOLD_MS":"2222","MV_OVERLAY_HZ":"x"})";
+    ConfigStore store({{"NMOS_ENABLE", "false"}, {"WEB_PORT", "9999"}, {"MV_STATE_DIR", dir}}, std::nullopt);
+    store.openSaved(dir, [](Config const&) { throw ConfigError("WEB_PORT 9999 is in use"); });
+    CHECK(store.effectiveConfig().holdMs == 2222);
+    CHECK(store.ignored().size() == 1);
+    CHECK(store.ignored().count("MV_OVERLAY_HZ") == 1);
+}
+
 TEST_CASE("the registry is a host name or an address")
 {
     for (char const* good : {"", "registry.example.com", "192.0.2.1", "[2001:db8::1]", "2001:db8::1", "my_registry"})
