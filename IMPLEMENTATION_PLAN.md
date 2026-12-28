@@ -175,7 +175,7 @@ Multi-stage Dockerfile:
 2. `nvidia/cuda:12.8.2-devel-ubuntu24.04` builds MXL at `MXL_REF`, fetches nmos-cpp at `NMOS_CPP_REF`, builds this project with nvcc, runs unit tests. The unit tests do not call the GPU. `ARG CUDA_IMAGE` is declared before the first `FROM`; an `ARG` after the webui stage is not visible to the next `FROM`, and BuildKit then refuses the build with a blank base name.
 3. Runtime image: Ubuntu 24.04, the binary, libmxl, nmos-cpp shared libraries. User 1000:1000. No GStreamer packages and no NVIDIA driver. `libcudart` is inside the binary.
 
-`io.dmf.mxl.revision` is `MXL_REF`. `org.opencontainers.image.revision` is the git commit. Version tags `X.Y.Z`, `X.Y`, and `X` are not moved. `main` also publishes `nightly-dev` and `git-<sha>`. There is no `latest` tag.
+`io.dmf.mxl.revision` is `MXL_REF`. `org.opencontainers.image.revision` is the git commit. A version tag `X.Y.Z` is not moved; `X.Y` and `X` are no longer published (after 1.5.0). `main` also publishes `nightly-dev` and `git-<sha>`. There is no `latest` tag.
 
 ## 8. Media function guideline G1–G14
 
@@ -209,3 +209,5 @@ On a GPU host with the NVIDIA container toolkit the process needs the driver inj
 70. **`auto` on senders.** nmos-cpp stages `auto` and asks the application; the answer was a null flow id. It is now the only value the constraints allow.
 71. **State files** go through `writeFileAtomic()` (write, `fsync`, rename) without holding the lock that the readers and heads need. A failed write keeps the old file and is logged; before, a full volume could replace a good file with an empty one.
 72. **TAI offset check.** It is a warning, not an error: the start goes on, as the contract asks.
+73. **`master_enable` of a sender** starts and stops the MXL writer (BCP-007-03). The NMOS callback only sets a flag, and the head thread opens or closes its writer at the next frame, so nothing else touches a writer. A head without a video writer composes into its own buffer, as it did when no grain was open; the preview needs that picture. The state is in a file of its own, `senders.json`, which older versions ignore.
+74. **`/livez` per media thread.** One heartbeat for all heads hid a head that stood still while another one ran. Every head, overlay and reader thread now reports each pass.

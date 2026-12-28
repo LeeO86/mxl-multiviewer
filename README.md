@@ -27,7 +27,7 @@ cmake --build build -j
 docker build -f docker/Dockerfile .
 ```
 
-Image `ghcr.io/leeo86/mxl-multiviewer`. A `vX.Y.Z` tag publishes `X.Y.Z`, `X.Y`, and `X` and those tags are not moved. `main` publishes `nightly-dev` and `git-<sha>`. There is no `latest` tag. Labels include `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `org.opencontainers.image.version`, `org.opencontainers.image.licenses`, and `io.dmf.mxl.revision` (the MXL pin). A version tag also creates the GitHub release: the section of `CHANGELOG.md`, the image digest and the deploy files. The tag must match the version in `CMakeLists.txt`, `src/version.hpp` and the image in the deploy files, and an image tag that exists is not pushed again. The process runs as uid 1000.
+Image `ghcr.io/leeo86/mxl-multiviewer`. A `vX.Y.Z` tag publishes `X.Y.Z`, after all tests passed, and that tag is not moved. There are no tags `X.Y` and `X` (those of 1.5 and before stay where they are). `main` publishes `nightly-dev` and `git-<sha>`. There is no `latest` tag. Labels include `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `org.opencontainers.image.version`, `org.opencontainers.image.licenses`, and `io.dmf.mxl.revision` (the MXL pin). A version tag also creates the GitHub release: the section of `CHANGELOG.md`, the image digest and the deploy files. The tag must match the version in `CMakeLists.txt`, `src/version.hpp` and the image in the deploy files, and an image tag that exists is not pushed again. The process runs as uid 1000.
 
 ## Run
 
@@ -45,7 +45,7 @@ NMOS_ENABLE=true \
 ./build/mxl-multiviewer
 ```
 
-`MXL_OUTPUT_DOMAIN_DIR` and `MXL_OUTPUT_DOMAIN_ID` are aliases of `MV_OUTPUT_DOMAIN_DIR` and `MV_OUTPUT_DOMAIN_ID`. A deployed config that still sets the `MV_` names keeps working. `NMOS_HOST_ADDRESS` is the address in the node `href`, `api.endpoints[].host`, and IS-05 control hrefs. In Kubernetes set it to the pod IP. When it is unset the process uses the first non-loopback IPv4. `HOST_ID` is only a label and seed.
+`MXL_OUTPUT_DOMAIN_DIR` and `MXL_OUTPUT_DOMAIN_ID` are aliases of `MV_OUTPUT_DOMAIN_DIR` and `MV_OUTPUT_DOMAIN_ID`. `MXL_HISTORY_DURATION_NS` and `STATE_DIR` are second names of `MV_HISTORY_DURATION_NS` and `MV_STATE_DIR`; when both names are set with different values the start ends with exit 78. A deployed config that still sets the `MV_` names keeps working. When `domain_def.json` in the output directory has another id than the configured one, the start also ends with 78. `NMOS_HOST_ADDRESS` is the address in the node `href`, `api.endpoints[].host`, and IS-05 control hrefs. In Kubernetes set it to the pod IP. When it is unset the process uses the first non-loopback IPv4. `HOST_ID` is only a label and seed.
 
 ### Ports
 
@@ -97,7 +97,7 @@ The MediaMTX ports are only open with `MV_PREVIEW_MODE=webrtc` and no `PREVIEW_P
 
 `GET /api/v1/alarms` lists the active alarms with `severity` (`red` or `amber`) and `since` (Unix milliseconds). `GET /api/v1/inputs` (and the WebSocket and `/statusz`) carry per channel `ppm_dbfs`, `hold_dbfs`, `rms_dbfs`, and `clip`, and per input the TSL state: `tsl_lh`, `tsl_rh`, `tsl_text_tally` (0 off, 1 red, 2 green, 3 amber), `tally` (the border colour), and `tsl_text` (the label). Each output in `GET /api/v1/outputs` has `start_layout` and `start_layout_env` (a start layout the environment sets); `PUT /api/v1/outputs/{h}` takes `start_layout` (a layout name, or `null` to clear it). `GET /api/v1/info` also has `label`, `grid`, `preview_fps`, `preview_mode`, `preview` (WHEP and HLS URLs of the WebRTC preview), `hold_ms`, `timezone`, and `utc_offset_s`. Layout names in paths are percent-encoded (`2+8` is `2%2B8`).
 
-`/readyz` is 200 when the composer runs, the output flows exist and, if a registry address is set, the node has been registered once since the start. A registry that is lost later does not change that; the body then says `"nmos_registered":false` and `mxl_multiviewer_nmos_registry_up` is 0. It does not wait for inputs. `timing_trusted` is `false` (also `mxl_multiviewer_timing_trusted` 0, log `timing_untrusted`) when the host's kernel does not have the TAI offset of 37 s. `/metrics` is Prometheus text with the prefix `mxl_multiviewer_`.
+`/livez` is 503 only when a media thread has not moved for 10 s; the body and the log name it. `/readyz` is 200 when the media threads run, the output flows (of the senders that are on) exist and, if a registry address is set, the node has been registered once since the start. A registry that is lost later does not change that; the body then says `"nmos_registered":false` and `mxl_multiviewer_nmos_registry_up` is 0. It does not wait for inputs. `timing_trusted` is `false` (also `mxl_multiviewer_timing_trusted` 0, log `timing_untrusted`) when the host's kernel does not have the TAI offset of 37 s. `/metrics` is Prometheus text with the prefix `mxl_multiviewer_`.
 
 The web server never waits for a client: each connection has its own send queue. The WebSocket sends the UI status at most 10 times a second; a browser that falls more than 1 MiB behind is closed (log `web_client_dropped`, metric `mxl_multiviewer_web_clients_dropped_total`) and the UI reconnects.
 
@@ -111,7 +111,7 @@ Precedence is environment, then `MV_CONFIG_FILE` (one flat JSON object of string
 | `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | yes |
 | `MV_OUTPUT_DOMAIN_DIR` (`MXL_OUTPUT_DOMAIN_DIR`) | `/Volumes/mxl/multiviewer` | yes |
 | `MV_OUTPUT_DOMAIN_ID` (`MXL_OUTPUT_DOMAIN_ID`) | empty, UUIDv5 from `NMOS_SEED` | yes |
-| `MV_STATE_DIR` | `/config` (also `images/`) | yes |
+| `MV_STATE_DIR` (`STATE_DIR`) | `/config` (also `images/`) | yes |
 | `MXL_CLEANUP_ON_EXIT` | `false` | yes |
 | `MV_BACKEND` | `auto` | yes |
 | `MV_MAX_INPUTS` | `16` | yes |
@@ -119,7 +119,7 @@ Precedence is environment, then `MV_CONFIG_FILE` (one flat JSON object of string
 | `MV_OUTPUT_FORMAT` | `1920x1080p50` | no |
 | `MV_INPUT_OFFSET_GRAINS` | `2` | no |
 | `MV_HOLD_MS` | `1000` | no |
-| `MV_HISTORY_DURATION_NS` | `200000000` | yes |
+| `MV_HISTORY_DURATION_NS` (`MXL_HISTORY_DURATION_NS`) | `200000000` | yes |
 | `MV_LAYOUTS_FILE` | empty (`<MV_STATE_DIR>/layouts.json`) | no |
 | `MV_ACTIVE_LAYOUT` | `2x2` | no |
 | `MV_AUDIO_CHANNELS` | `2` | no |
@@ -281,7 +281,8 @@ Clock tiles with local time use `MV_TIMEZONE` (an IANA name such as `Europe/Zuri
 
 - **Flows**: per head one `video/v210` flow in the format of the head and, with `MV_AUDIO_CHANNELS` 2 or 16, one `audio/float32` flow at 48 kHz. The history is `MV_HISTORY_DURATION_NS` (200 ms). Shared memory at 200 ms and 50 fps, measured: 53 MiB per 1920×1080 head, 212 MiB per 3840×2160 head, 1 MiB per stereo flow. It counts towards the memory limit of the container.
 - **A change of `MV_OUTPUT_FORMAT` / `MV_OUT<h>_FORMAT` makes a new flow with a new id.** Connections to the old flow have to be made again.
-- **State** below `MV_STATE_DIR`: `config.json` (settings saved in the UI), `layouts.json`, `routes.json` (connections of the receivers) and `images/` (uploaded pictures). Back these up. `mediamtx.yml` is generated at each start.
+- **Senders can be switched off** with IS-05 `master_enable: false`: the flow is no longer written and goes from the disk, the other outputs and the preview go on. `true` writes it again with the same id. The state survives a restart. The Preview tab shows "off by NMOS", `GET /api/v1/outputs` has `video_enabled` and `audio_enabled`, and the metric is `mxl_multiviewer_sender_enabled{sender}`.
+- **State** below `MV_STATE_DIR`: `config.json` (settings saved in the UI), `layouts.json`, `routes.json` (connections of the receivers), `senders.json` (senders that are switched off) and `images/` (uploaded pictures). Back these up. `mediamtx.yml` is generated at each start.
 - **Labels** are fixed: `MV In <n> Video`, `MV In <n> Audio`, `MV Out <h> Video`, `MV Out <h> Audio`.
 - **Delay**: an input picture shows on the output at most `MV_INPUT_OFFSET_GRAINS` (default 2) plus 2 output frames after its TAI time, when it is there in time.
 - **GPU**: optional. With `MV_BACKEND=auto` the CPU does the work when there is no NVIDIA GPU; its limits are in `docs/performance.md`.
@@ -313,3 +314,5 @@ Hardware targets are in `docs/performance.md`. They have not been measured on an
 ## License
 
 Apache-2.0. Vendored `third_party/doctest`, `picojson`, `stb`, and `font8x8_basic.h` keep their own notices. DejaVu Sans in `third_party/dejavu/` is under its own license. Blend2D 0.21.2 and the asmjit it ships are fetched at configure time and linked statically. Image tiles link the system libraries libcurl (curl licence, MIT-style) and libwebp with libwebpdemux (BSD-3-Clause). The WebRTC preview links the system FFmpeg libraries (LGPL; Ubuntu builds them with x264, so the image's libraries are GPL-2.0-or-later). The image carries the MediaMTX binary (MIT, licence in `/usr/share/doc/mediamtx/LICENSE`).
+
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) lists all third-party software in the image with version, licence and source. `docker/third-party.sh` makes it during the image build; the image has the list of its own build and all licence texts in `/usr/share/doc/mxl-multiviewer/`.

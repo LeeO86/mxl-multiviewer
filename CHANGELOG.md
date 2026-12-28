@@ -1,6 +1,23 @@
 # Changelog
 Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+Changes to know before the update:
+
+- **A sender can now really be switched off by NMOS.** IS-05 `master_enable: false` stops writing that flow and removes it from the disk; `true` writes it again with the same flow id. Before, the sender said "off" and went on. The state survives a restart (`senders.json` in the state directory; older versions ignore the file). The other senders and the preview go on, and `/readyz` stays 200. A controller that sets `master_enable: false` on an output now takes it off air.
+- **An output directory of another domain ends the start with exit code 78.** This is when `domain_def.json` in `MV_OUTPUT_DOMAIN_DIR` has another id than `MV_OUTPUT_DOMAIN_ID`. Nothing is written there. Before, it was only logged. Without a configured id nothing changes.
+- **`MXL_HISTORY_DURATION_NS` and `STATE_DIR` now work**, as second names of `MV_HISTORY_DURATION_NS` and `MV_STATE_DIR`. They were ignored before, so check whether they are set. Both names with different values end the start with 78. The history counts for a new output domain only; a longer one needs more shared memory.
+- **`/livez` watches every media thread** and answers 503 when one has not moved for 10 s, with its name in the body and in the log (`media_thread_stalled`). Before, one running output was enough, and the limit was 5 s.
+- **No more image tags `X.Y` and `X`.** Use the full version. The old ones stay on 1.5.0 and older.
+
+Added:
+
+- Metric `mxl_multiviewer_sender_enabled{sender}` (0/1), `video_enabled` and `audio_enabled` in `GET /api/v1/outputs`, and "off by NMOS" in the Preview tab.
+- Metric `mxl_multiviewer_input_missing_samples_total{input}`: audio samples that were not there in time or were skipped.
+- `THIRD_PARTY_LICENSES.md`: all third-party software in the image with version, licence and source. The image has the licence texts in `/usr/share/doc/mxl-multiviewer/`.
+- A release image is only built after all unit and integration tests passed on the tagged commit.
+
 ## 1.5.0
 
 Inputs come back after their flow was replaced, NMOS is right after a change of the output format, and readiness no longer depends on the registry. No setting or metric was renamed or removed.
