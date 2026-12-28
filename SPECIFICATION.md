@@ -565,7 +565,7 @@ SIGTERM and SIGINT, within `SHUTDOWN_TIMEOUT_S`: stop HTTP, stop the preview pub
 | Code | Meaning |
 | --- | --- |
 | 0 | `--help` |
-| 75 | a port could not be bound, or another startup failure (`EX_TEMPFAIL`) |
+| 75 | a port could not be bound (nmos-cpp does not report this, so the Node API must answer with the own node id within about 3 s), or another startup failure (`EX_TEMPFAIL`) |
 | 78 | invalid configuration (`EX_CONFIG`) |
 | 143 | SIGTERM or SIGINT, including a shutdown that exceeded `SHUTDOWN_TIMEOUT_S` |
 
@@ -606,6 +606,7 @@ Measured on hardware, not in CI. Results are recorded in `docs/performance.md` w
 - Readiness and NMOS state (`tests/integration/nmos_state.py`, CI): `/readyz` without a registry, registered, registry lost and back empty; IS-04, IS-05 and the flow on disk after a format change; `auto` on senders; the same ids after a restart.
 - Output domain (`tests/integration/own_domain.py`, CI): dead flows are cleaned up and the directory is removed with the own id only; it stays with another id (at the start or at the stop) and with another domain inside.
 - Preview (1.4.0): unit tests for the preview settings (precedence, validation, mode selection, never both), the tile map, the NV12 scaler and the mosaic, `/api/v1/info`, `/statusz`, `/widgets` (JSON and CORS), the widget pages (parameters, CSP, no `X-Frame-Options`), the MediaMTX config and the child supervisor. `tests/integration/preview.sh` (CI, CPU, x264): JPEG mode publishes nothing and starts no MediaMTX; own mode publishes `<prefix>/heads` to the built-in MediaMTX (RTSP DESCRIBE and HLS), refuses `/preview.jpg`, serves the map, `/widgets` with CORS and the widget page with its CSP, publishes again after that MediaMTX is killed and restarted by the supervisor (1.4.1), and stops MediaMTX on SIGTERM; shared mode publishes to a separate MediaMTX, starts none, and goes `error` and back to `publishing` when that MediaMTX stops and starts.
+- Ports in use (`tests/integration/port_taken.py`, CI): exit 75 for `NMOS_PORT` and `WEB_PORT`.
 - Reader (`tests/integration/reopen.py`, CI, CPU): video and audio of one input must be back within 3 s, with the new picture, and must not show the old one as live: writer paused, flow deleted, replaced at once (same format, lower rate, other raster, interlaced, last grain invalid), writer killed, domain directory gone, flow replaced by rename as in a mirror, unchanged IS-05 activation, `master_enable` false and true, re-route to another domain, the source moves between a mirror and its origin with the same domain id (both ways, both dead, and the dead files return later), copied files of a dead flow (at most a few reopens, never `running`); the picture is stable when every second grain is invalid. The new source has another luma and another audio level than the old one, so a state or meter that only stayed does not pass. The cases that replace the flow at once run again with `MV_HOLD_MS=5000`.
 - NMOS: `tests/nmos/amwa.sh`.
 - Hardware: §13, not in CI.

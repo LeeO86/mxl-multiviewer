@@ -33,7 +33,10 @@ An input stayed on NO SIGNAL for ever after its flow was replaced, in four cases
 - A copy of the flow found earlier in another directory is forgotten once data comes from elsewhere, so its dead files no longer take the input away from the live source.
 - The readers share one scan of the domain directories per second. Before, every reader read every `domain_def.json` at every pass: 16 inputs with 50 more domains on the host cost three cores, now a third of one (lab, CPU backend, small raster).
 - A request with very deep JSON could end the process. JSON with more than 64 levels is now refused (HTTP 400).
+- `NMOS_PORT` in use by another process: the multiviewer went on without a Node API. It now ends with exit code 75, as for the other ports.
+- About 1000 idle connections kept `/livez` and `/readyz` from answering. The web server now keeps at most 256 connections. For a new one it closes the quietest idle one; a request in progress and WebSockets go last.
 - New metrics: `mxl_multiviewer_input_missing_grains_total{input}` (skipped or invalid grains) and `mxl_multiviewer_input_flow_reopens_total{input,kind}` (the flow was replaced and opened again; log `input_flow_recreated`).
+- New `tests/integration/port_taken.py` (CI).
 - New `tests/integration/reopen.py` (CI): 21 cases for video and audio, 9 of them again with `MV_HOLD_MS=5000`. The new source has another picture and another audio level, and both must be there within 3 s. 1.4.7 fails the cases above, this version passes all.
 
 ## 1.4.7

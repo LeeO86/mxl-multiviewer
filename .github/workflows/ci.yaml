@@ -103,6 +103,9 @@ jobs:
       - name: Integration (sources that stop, vanish or are replaced)
         run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/reopen.py build/mxl-multiviewer build/mxl-mv-writer build/mxl-mv-sample
 
+      - name: Integration (ports in use)
+        run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/port_taken.py build/mxl-multiviewer
+
       - name: Integration (slow web client)
         run: |
           chmod +x tests/integration/slow_client.sh
