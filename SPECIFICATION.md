@@ -132,7 +132,7 @@ UMD source `is04` reads the routed sender's `label` from the registry Query API 
 
 - `MXL_DOMAIN_SCAN_PATH` (default `/Volumes/mxl`) is the MXL root. Direct subdirectories that contain `domain_def.json` are domains. The identity is the `id` field, never the directory name. Unknown JSON fields are ignored.
 - A domain whose `domain_def.json` contains an `x-mxl-fabrics-agent` object with `mirror: true` is a mirror domain. Mirror domains are valid sources. They are not valid output domains.
-- The scan runs on every resolve attempt. There is no negative cache.
+- All readers share one scan that is at most 1 s old. A domain that is not in it, or whose directory is gone, is scanned for again at once: there is no negative cache.
 - A mirror can carry the id of its origin. When several directories have the routed domain id, the one that holds the routed flow (`<flow id>.mxl-flow`) is used, then an original before a mirror. The files of a dead flow stay on disk, so after 1 s without new data (then every second) the reader looks for another directory with this id whose newest grain or sample is less than 500 ms old, and reads that one from then on (log `input_flow_moved`). If none is alive it stays where it is, and a copy found earlier is forgotten once new data comes from another directory.
 - A flow is live only when its head moves after the open. A flow that is invalid again after it was opened again, with no new head in between (copied files of a dead flow), is opened again every 2 s, without a log line or a count.
 

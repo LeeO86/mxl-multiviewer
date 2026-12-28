@@ -566,4 +566,14 @@ TEST_CASE("a mirror with the id of its origin: the domain that has the flow wins
     // The reader found the flow alive in the mirror; that only counts while the flow is there.
     CHECK(resolveDomain(root, id, flow, flowDir(root + "/c-mirror", flow))->path == root + "/c-mirror");
     CHECK(resolveDomain(root, id, flow, flowDir(root + "/a-mirror", flow))->path == root + "/b-origin");
+    // The shared scan: a new domain, and one that is gone, count at once.
+    DomainScan scan(root);
+    CHECK(scan.resolve(id, flow, {})->path == root + "/b-origin");
+    std::string const other = "22222222-2222-2222-2222-222222222222";
+    CHECK_FALSE(scan.resolve(other, flow, {}).has_value());
+    std::filesystem::create_directories(root + "/d-new");
+    std::ofstream(root + "/d-new/domain_def.json") << "{\"id\":\"" << other << "\"}";
+    CHECK(scan.resolve(other, flow, {})->path == root + "/d-new");
+    std::filesystem::rename(root + "/d-new", root + "/e-moved");
+    CHECK(scan.resolve(other, flow, {})->path == root + "/e-moved");
 }

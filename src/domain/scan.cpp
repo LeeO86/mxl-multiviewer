@@ -101,9 +101,46 @@ std::string flowDir(std::string const& domainDir, std::string const& flowId)
 
 std::optional<DomainInfo> resolveDomain(std::string const& root, std::string const& id, std::string const& flowId, std::string const& liveFlow)
 {
+    return resolveDomain(scanDomains(root), id, flowId, liveFlow);
+}
+
+std::shared_ptr<std::vector<DomainInfo> const> DomainScan::refresh()
+{
+    auto const domains = std::make_shared<std::vector<DomainInfo> const>(scanDomains(root_));
+    std::lock_guard lock{mu_};
+    domains_ = domains;
+    scannedAt_ = std::chrono::steady_clock::now();
+    return domains;
+}
+
+std::optional<DomainInfo> DomainScan::resolve(std::string const& id, std::string const& flowId, std::string const& liveFlow)
+{
+    std::shared_ptr<std::vector<DomainInfo> const> domains;
+    {
+        std::lock_guard lock{mu_};
+        auto const now = std::chrono::steady_clock::now();
+        if (domains_ && now - scannedAt_ < std::chrono::seconds(1))
+        {
+            domains = domains_;
+        }
+    }
+    if (domains)
+    {
+        std::error_code ec;
+        auto const found = resolveDomain(*domains, id, flowId, liveFlow);
+        if (found && std::filesystem::exists(found->path, ec))
+        {
+            return found;
+        }
+    }
+    return resolveDomain(*refresh(), id, flowId, liveFlow);
+}
+
+std::optional<DomainInfo> resolveDomain(std::vector<DomainInfo> const& domains, std::string const& id, std::string const& flowId, std::string const& liveFlow)
+{
     std::optional<DomainInfo> best;
     int bestRank = -1;
-    for (auto const& domain : scanDomains(root))
+    for (auto const& domain : domains)
     {
         if (domain.id != id)
         {

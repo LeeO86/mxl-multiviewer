@@ -246,10 +246,10 @@ Rgba tallyRgba(int tally)
 // The files of a dead flow stay on disk, so "the directory exists" does not say that the flow is alive. When a
 // source moves between hosts, a mirror and its origin with the same domain id can both be here. Returns the flow
 // directory of another copy of this flow whose newest grain or sample is less than 500 ms old, or "".
-std::string findLiveCopy(std::string const& root, std::string const& domainId, std::string const& flowId, std::string const& currentDomain)
+std::string findLiveCopy(std::vector<DomainInfo> const& domains, std::string const& domainId, std::string const& flowId, std::string const& currentDomain)
 {
     std::string live;
-    for (auto const& domain : scanDomains(root))
+    for (auto const& domain : domains)
     {
         auto const flow = flowDir(domain.path, flowId);
         std::error_code ec;
@@ -342,6 +342,7 @@ struct HeadWatch
 struct Engine::Impl
 {
     Config config;
+    DomainScan domainScan{config.scanPath};
     RuntimeModel& runtime;
     LayoutBookStore& layouts;
     Metrics& metrics;
@@ -520,8 +521,8 @@ struct Engine::Impl
         }
     }
 
-    // The reader has no new data: from the next resolveDomain() on it takes a live copy of the flow, if there is one.
-    void lookForCopy(LiveCopy& copy, int input, char const* kind, std::string const& id, std::string const& flowId, std::string const& domainDir) const
+    // The reader has no new data: from the next resolve() on it takes a live copy of the flow, if there is one.
+    void lookForCopy(LiveCopy& copy, int input, char const* kind, std::string const& id, std::string const& flowId, std::string const& domainDir)
     {
         auto const now = std::chrono::steady_clock::now();
         if (now - copy.lastLook < kLookForCopy)
@@ -529,7 +530,7 @@ struct Engine::Impl
             return;
         }
         copy.lastLook = now;
-        if (auto const live = findLiveCopy(config.scanPath, id, flowId, domainDir); !live.empty())
+        if (auto const live = findLiveCopy(*domainScan.refresh(), id, flowId, domainDir); !live.empty())
         {
             logInfo("input_flow_moved", {{"input", std::to_string(input)}, {"kind", kind}, {"flow", flowId}, {"path", live}});
             copy.flowDir = live;
@@ -710,7 +711,7 @@ struct Engine::Impl
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            auto const domain = resolveDomain(config.scanPath, route.domainId, route.flowId, copy.flowDir);
+            auto const domain = domainScan.resolve(route.domainId, route.flowId, copy.flowDir);
             if (!domain)
             {
                 waiting(next, "domain_not_found");
@@ -1281,7 +1282,7 @@ struct Engine::Impl
                 continue;
             }
             auto const domainId = route.domainId.empty() ? videoRoute(input).domainId : route.domainId;
-            auto const domain = resolveDomain(config.scanPath, domainId, route.flowId, copy.flowDir);
+            auto const domain = domainScan.resolve(domainId, route.flowId, copy.flowDir);
             if (!domain)
             {
                 waitingFor(next, "domain_not_found");

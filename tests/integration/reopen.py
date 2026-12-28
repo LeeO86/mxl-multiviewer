@@ -380,6 +380,9 @@ def reset():
             away(path)
     make_domain(source, DOMAIN_ID)
     route(False)
+    # Until the reader has seen this, the held picture of the last case could pass for the new source.
+    if wait_for(lambda: (video()["video"]["state"], video()["audio"]["state"]) == ("not_routed", "not_routed") and pixel() != OLD_Y, 5) is None:
+        raise AssertionError("the input is not off before the case")
     route(True)
 
 
