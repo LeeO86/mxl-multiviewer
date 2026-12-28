@@ -11,7 +11,7 @@ Changes to know before the update:
 - **`/livez` watches every media thread** and answers 503 when one has not moved for 10 s, with its name in the body and in the log (`media_thread_stalled`). Before, one running output was enough, and the limit was 5 s.
 - **No more image tags `X.Y` and `X`.** Use the full version. The old ones stay on 1.5.0 and older.
 - **The audio outputs state their real commit size.** `maxCommitBatchSizeHint` is now the samples of one output frame (960 at 50p, 1920 at 25p). It said 480, but 960 or 1920 samples came at once. A reader that sets its delay from the hint now waits long enough. The commits themselves are the same.
-- **Settings saved in the UI now count after a restart when `MV_CONFIG_FILE` is not set.** They were written to `<MV_STATE_DIR>/config.json` and shown in the UI, but the start did not read them. Look at the Configuration tab before the update: every setting with the source `file` takes effect with it, also old and imported ones. The environment still wins.
+- **Settings saved in the UI now count after a restart when `MV_CONFIG_FILE` is not set.** They were written to `<MV_STATE_DIR>/config.json` and shown in the UI, but the start did not read them. Look at Configuration in the Settings tab before the update: every setting with the source `file` takes effect with it, also old and imported ones. The environment still wins.
 
 Added:
 
