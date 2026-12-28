@@ -497,6 +497,30 @@ TEST_CASE("tai index rounding matches MXL")
     CHECK(timestampToIndex(0, 1, 10) == UINT64_MAX);
 }
 
+TEST_CASE("very deep JSON is refused, not parsed")
+{
+    auto const repeat = [](std::string const& part, int n) {
+        std::string out;
+        for (int i = 0; i < n; ++i)
+        {
+            out += part;
+        }
+        return out;
+    };
+    auto const accepted = [](std::string const& text) {
+        std::string error;
+        json::parse(text, error);
+        return error.empty();
+    };
+    CHECK(accepted(repeat("[", 64) + repeat("]", 64)));
+    CHECK_FALSE(accepted(repeat("[", 65) + repeat("]", 65)));
+    CHECK_FALSE(accepted(repeat("[", 100000)));
+    CHECK_FALSE(accepted(repeat("{\"a\":", 60000)));
+    // Brackets one after the other, and inside a string (also after an escaped quote), do not count.
+    CHECK(accepted("[" + repeat("[],", 1000) + "{}]"));
+    CHECK(accepted("{\"a\":\"\\\"" + repeat("[{", 1000) + "\\\\\"}"));
+}
+
 TEST_CASE("domain scan keeps mirror domains and ignores unknown fields")
 {
     auto const root = std::string("/tmp/mv-domain-scan");

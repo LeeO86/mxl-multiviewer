@@ -12,6 +12,7 @@ An input stayed on NO SIGNAL for ever after its flow was replaced, in four cases
 - The sound of a replaced flow came back only after `MV_HOLD_MS` (about 1 s with the default, 5 s with `MV_HOLD_MS=5000`), and the meter stood still until then. The new audio flow is now opened after about 0.2 s, whatever the hold time.
 - A source that comes back after a long time is shown within 3 s (the longest pause between two tries is 2 s, was 5 s).
 - When a mirror carries the domain id of its origin, the domain that holds the routed flow is used, then the one where the flow is alive, then the original.
+- A request with very deep JSON could end the process. JSON with more than 64 levels is now refused (HTTP 400).
 - New metrics: `mxl_multiviewer_input_missing_grains_total{input}` (skipped or invalid grains) and `mxl_multiviewer_input_flow_reopens_total{input,kind}` (the flow was replaced and opened again; log `input_flow_recreated`).
 - New `tests/integration/reopen.py` (CI): 19 cases for video and audio, 9 of them again with `MV_HOLD_MS=5000`. The new source has another picture and another audio level, and both must be there within 3 s. 1.4.7 fails the cases above, this version passes all.
 
