@@ -28,6 +28,8 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -279,6 +281,28 @@ std::string findLiveCopy(std::vector<DomainInfo> const& domains, std::string con
     return live;
 }
 
+// True when a process has a flow of this domain open for writing: MXL writers hold a shared lock on the flow's data
+// file, readers none (mxlGarbageCollectFlows tests the same way).
+bool hasActiveWriter(std::string const& domainDir)
+{
+    std::error_code ec;
+    for (auto const& entry : std::filesystem::directory_iterator(domainDir, ec))
+    {
+        int const fd = entry.path().extension() == ".mxl-flow" ? ::open((entry.path() / "data").c_str(), O_RDONLY | O_CLOEXEC) : -1;
+        if (fd < 0)
+        {
+            continue;
+        }
+        bool const active = ::flock(fd, LOCK_EX | LOCK_NB) != 0;
+        ::close(fd);
+        if (active)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The copy a reader found alive when several directories have the routed domain id.
 struct LiveCopy
 {
@@ -350,6 +374,7 @@ struct Engine::Impl
     ImageStore& images;
     std::atomic<bool> run{false};
     std::string domainId;
+    std::mutex domainFilesMu;
     std::mutex routeMu;
     // Held over a change of the routes and its file, so the files are written in order. The file is
     // written without routeMu: the readers take that one for every grain.
@@ -494,30 +519,39 @@ struct Engine::Impl
         {
             throw ConfigError("output domain is a fabrics mirror");
         }
-        std::filesystem::create_directories(config.outputDomainDir);
         if (isMirrorDomain(config.outputDomainDir))
         {
             throw ConfigError("output domain is a fabrics mirror");
         }
         auto const ids = makeNmosIds(config.nmosSeed);
         domainId = config.outputDomainId.empty() ? ids.domain : config.outputDomainId;
+        if (auto const existing = readDomainId(config.outputDomainDir))
+        {
+            if (*existing != domainId)
+            {
+                logError("domain_id_mismatch", {{"path", config.outputDomainDir + "/domain_def.json"}, {"file", *existing}, {"configured", domainId}});
+            }
+            domainId = *existing;
+        }
+        std::filesystem::create_directories(config.outputDomainDir);
+        writeDomainFiles();
+    }
+
+    // What is missing of the output domain: at the start, and before every new flow, in case someone removed it.
+    void writeDomainFiles()
+    {
+        std::lock_guard lock{domainFilesMu};
+        std::error_code ec;
+        std::filesystem::create_directories(config.outputDomainDir, ec);
         auto const defPath = std::filesystem::path(config.outputDomainDir) / "domain_def.json";
-        if (!std::filesystem::exists(defPath))
+        if (!std::filesystem::exists(defPath, ec))
         {
             std::ofstream out(defPath);
             // BCP-007-03 requires id, label, description and tags.
             out << "{\"id\":\"" << domainId << "\",\"label\":\"mxl-multiviewer\",\"description\":\"Multiviewer output domain\",\"tags\":{}}\n";
         }
-        else if (auto const existing = readDomainId(config.outputDomainDir))
-        {
-            if (*existing != domainId)
-            {
-                logError("domain_id_mismatch", {{"path", defPath.string()}, {"file", *existing}, {"configured", domainId}});
-            }
-            domainId = *existing;
-        }
         auto const options = std::filesystem::path(config.outputDomainDir) / "options.json";
-        if (!std::filesystem::exists(options))
+        if (!std::filesystem::exists(options, ec))
         {
             std::ofstream out(options);
             out << "{\"urn:x-mxl:option:history_duration/v1.0\":" << config.historyNs << "}\n";
@@ -1769,6 +1803,7 @@ struct Engine::Impl
                 mxlReleaseFlowWriter(instance, audioWriter);
                 audioWriter = nullptr;
             }
+            writeDomainFiles();
             format = runtime.headFormat(head);
             videoFlow = makeNmosIds(config.nmosSeed).videoFlow(head, format.token());
             int const channels = runtime.headAudioChannels(head);
@@ -2637,6 +2672,12 @@ void Engine::removeOwnDomain()
 {
     if (impl_ == nullptr || impl_->config.outputDomainDir.empty() || isMirrorDomain(impl_->config.outputDomainDir))
     {
+        return;
+    }
+    // Our own writers are closed. Another instance with the same settings (the one that replaces us) may write here.
+    if (hasActiveWriter(impl_->config.outputDomainDir))
+    {
+        logWarn("domain_cleanup_skipped", {{"path", impl_->config.outputDomainDir}, {"reason", "another process writes a flow in it"}});
         return;
     }
     std::error_code ec;

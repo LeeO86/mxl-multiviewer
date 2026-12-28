@@ -220,11 +220,13 @@ int main(int argc, char** argv)
         }
         catch (mv::ConfigError const& ex)
         {
+            engine.stop(); // its threads use the node, which is destroyed first
             mv::logError("startup", {{"error", ex.what()}});
             return 78;
         }
         catch (std::exception const& ex)
         {
+            engine.stop();
             mv::logError("startup", {{"error", ex.what()}});
             return 75;
         }

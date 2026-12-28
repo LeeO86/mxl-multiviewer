@@ -35,8 +35,10 @@ An input stayed on NO SIGNAL for ever after its flow was replaced, in four cases
 - A request with very deep JSON could end the process. JSON with more than 64 levels is now refused (HTTP 400).
 - `NMOS_PORT` in use by another process: the multiviewer went on without a Node API. It now ends with exit code 75, as for the other ports.
 - About 1000 idle connections kept `/livez` and `/readyz` from answering. The web server now keeps at most 256 connections. For a new one it closes the quietest idle one; a request in progress and WebSockets go last.
+- A start that failed because of a used port could crash instead of ending with exit code 75.
+- With `MXL_CLEANUP_ON_EXIT=true` and two multiviewers with the same settings for a moment (the new one starts before the old one has ended), the one that stopped deleted the output domain of the other. The domain now stays while another process writes a flow in it (log `domain_cleanup_skipped`). A domain that is missing is made again before the next flow.
 - New metrics: `mxl_multiviewer_input_missing_grains_total{input}` (skipped or invalid grains) and `mxl_multiviewer_input_flow_reopens_total{input,kind}` (the flow was replaced and opened again; log `input_flow_recreated`).
-- New `tests/integration/port_taken.py` (CI).
+- New `tests/integration/port_taken.py` and `tests/integration/domain_overlap.py` (CI).
 - New `tests/integration/reopen.py` (CI): 21 cases for video and audio, 9 of them again with `MV_HOLD_MS=5000`. The new source has another picture and another audio level, and both must be there within 3 s. 1.4.7 fails the cases above, this version passes all.
 
 ## 1.4.7
