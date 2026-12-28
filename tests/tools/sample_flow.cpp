@@ -2,6 +2,8 @@
 #include <mxl/mxl.h>
 #include <mxl/time.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -27,6 +29,47 @@ std::uint16_t sample10(std::uint32_t word, int shift)
 {
     return static_cast<std::uint16_t>((word >> shift) & 0x3ffu);
 }
+// Follows an audio flow for two seconds: "<commit size hint> <largest commit> <breaks in the --audio-ramp>".
+int followAudio(mxlFlowReader reader)
+{
+    mxlFlowInfo info{};
+    mxlFlowReaderGetInfo(reader, &info);
+    std::uint64_t head = info.runtime.headIndex;
+    std::uint64_t largest = 0;
+    int breaks = 0;
+    float last = -1.f;
+    auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < until)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        mxlFlowReaderGetInfo(reader, &info);
+        auto const count = info.runtime.headIndex - head;
+        if (count == 0)
+        {
+            continue;
+        }
+        head = info.runtime.headIndex;
+        largest = std::max(largest, count);
+        mxlWrappedMultiBufferSlice slice{};
+        if (mxlFlowReaderGetSamplesNonBlocking(reader, head, count, &slice) != MXL_STATUS_OK)
+        {
+            ++breaks;
+            continue;
+        }
+        for (auto const& fragment : slice.base.fragments)
+        {
+            auto const* samples = static_cast<float const*>(fragment.pointer);
+            for (std::size_t i = 0; i < fragment.size / sizeof(float); ++i)
+            {
+                float const step = samples[i] - last;
+                breaks += last >= 0.f && std::abs(step - 1.f / 48000.f) > 1e-5f && step > -0.99f ? 1 : 0;
+                last = samples[i];
+            }
+        }
+    }
+    std::cout << info.config.common.maxCommitBatchSizeHint << ' ' << largest << ' ' << breaks << "\n";
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -38,7 +81,7 @@ int main(int argc, char** argv)
     int const width = std::stoi(arg(argc, argv, "--width", "192"));
     if (domain.empty() || flow.empty())
     {
-        std::cerr << "usage: mxl-mv-sample --domain DIR --flow UUID --x X --y Y --width W\n";
+        std::cerr << "usage: mxl-mv-sample --domain DIR --flow UUID --x X --y Y --width W | --audio 1\n";
         return 2;
     }
     auto* instance = mxlCreateInstance(domain.c_str(), nullptr);
@@ -55,6 +98,10 @@ int main(int argc, char** argv)
     {
         std::cerr << "no reader\n";
         return 1;
+    }
+    if (arg(argc, argv, "--audio", "0") == "1")
+    {
+        return followAudio(reader);
     }
     mxlGrainInfo grain{};
     std::uint8_t* payload = nullptr;

@@ -81,6 +81,8 @@ int main(int argc, char** argv)
     auto const audio = arg(argc, argv, "--audio-flow", "");
     // Every audio sample (0.1 is -20 dBFS).
     float const audioLevel = std::stof(arg(argc, argv, "--audio-level", "0.1"));
+    // Instead: a ramp over one second, so that every sample is different from its neighbours.
+    bool const audioRamp = arg(argc, argv, "--audio-ramp", "0") == "1";
     // Interlaced (1.4.4): MXL stores the flow as fields, one per grain at twice --rate (25 or
     // 30000/1001 only: pass 25). Grain 2k is the first field: top for tff, bottom for bff.
     auto const interlace = arg(argc, argv, "--interlace", "");
@@ -97,7 +99,7 @@ int main(int argc, char** argv)
     if (domain.empty() || flow.empty())
     {
         std::cerr << "usage: mxl-mv-writer --domain DIR --flow UUID [--width W --height H --rate N --y Y --cb Cb --cr Cr --y2 Y --interlace tff|bff "
-                     "--key K --audio-flow UUID --audio-level L --invalid-every N --valid-grains N]\n";
+                     "--key K --audio-flow UUID --audio-level L --audio-ramp 0|1 --invalid-every N --valid-grains N]\n";
         return 2;
     }
     bool const fields = interlace == "tff" || interlace == "bff";
@@ -212,7 +214,7 @@ int main(int argc, char** argv)
                         std::size_t const take = std::min(room, count - filled);
                         for (std::size_t s = 0; s < take; ++s)
                         {
-                            dst[s] = audioLevel;
+                            dst[s] = audioRamp ? static_cast<float>((end - count + filled + s) % 48000) / 48000.f : audioLevel;
                         }
                         filled += take;
                     }

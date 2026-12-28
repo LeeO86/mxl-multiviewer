@@ -1846,6 +1846,8 @@ struct Engine::Impl
         std::string audioFlow = makeNmosIds(config.nmosSeed).audioFlow(head, runtime.headAudioChannels(head));
         mxlFlowWriter videoWriter = nullptr;
         mxlFlowWriter audioWriter = nullptr;
+        // The end of the last audio commit of the open writer.
+        std::uint64_t audioEnd = 0;
         auto const closeVideo = [&] {
             if (videoWriter != nullptr)
             {
@@ -1877,7 +1879,10 @@ struct Engine::Impl
         auto const openAudio = [&] {
             auto const audioDef = audioFlowDefinition(audioFlow, "MV Out " + std::to_string(head) + " Audio", "MV Out " + std::to_string(head) + ":Audio",
                 runtime.headAudioChannels(head));
-            if (mxlCreateFlowWriter(instance, audioDef.c_str(), "{\"maxCommitBatchSizeHint\":480}", &audioWriter, nullptr, nullptr) != MXL_STATUS_OK)
+            // One commit per frame of the head, rounded up (801 samples at 59.94).
+            auto const options = "{\"maxCommitBatchSizeHint\":" + std::to_string((48000 * format.rateDen + format.rateNum - 1) / format.rateNum) + "}";
+            audioEnd = 0;
+            if (mxlCreateFlowWriter(instance, audioDef.c_str(), options.c_str(), &audioWriter, nullptr, nullptr) != MXL_STATUS_OK)
             {
                 audioWriter = nullptr;
             }
@@ -2291,9 +2296,11 @@ struct Engine::Impl
             if (audioWriter != nullptr && follow >= 1 && follow <= config.maxInputs && (channels == 2 || channels == 16))
             {
                 auto const& ring = *rings[static_cast<std::size_t>(follow - 1)];
-                std::uint64_t const samples = std::max<std::uint64_t>(1, (48000ull * static_cast<std::uint64_t>(format.rateDen)) / static_cast<std::uint64_t>(std::max(1, format.rateNum)));
+                std::uint64_t const frameSamples = std::max<std::uint64_t>(1, (48000ull * static_cast<std::uint64_t>(format.rateDen)) / static_cast<std::uint64_t>(std::max(1, format.rateNum)));
                 mxlRational audioRate{48000, 1};
-                std::uint64_t const end = mxlTimestampToIndex(&audioRate, target == 0 ? outputTime : target) + samples;
+                std::uint64_t const end = mxlTimestampToIndex(&audioRate, target == 0 ? outputTime : target) + frameSamples;
+                // At 59.94 and 29.97 a frame is 800.8 or 1601.6 samples long: go on where the last commit ended.
+                std::uint64_t const samples = end == audioEnd + frameSamples + 1 ? frameSamples + 1 : frameSamples;
                 std::size_t maxWrite = samples;
                 mxlFlowWriterGetMaxWriteLengthSamples(audioWriter, &maxWrite);
                 std::size_t const count = std::min<std::size_t>(samples, maxWrite == 0 ? samples : maxWrite);
@@ -2319,6 +2326,7 @@ struct Engine::Impl
                         }
                     }
                     mxlFlowWriterCommitSamples(audioWriter);
+                    audioEnd = end;
                 }
             }
             auto const elapsed = std::chrono::steady_clock::now() - started;
