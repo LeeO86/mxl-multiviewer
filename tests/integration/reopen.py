@@ -13,6 +13,7 @@ again with MV_HOLD_MS=5000: a reader must not wait for the hold time.
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -283,6 +284,52 @@ def two_dead(writer):
     return NEW_Y
 
 
+def copied(writer):
+    """Dead flow files that were copied into place: MXL calls them invalid after every open. No live sound, no reopen storm."""
+    end(writer)
+    for flow in (VIDEO, AUDIO):
+        shutil.copytree(f"{source}/{flow}.mxl-flow", f"{work}/copy-{flow}", dirs_exist_ok=True)
+    flows_away()
+    for flow in (VIDEO, AUDIO):
+        os.rename(f"{work}/copy-{flow}", f"{source}/{flow}.mxl-flow")
+    before = metric("input_flow_reopens_total")
+    gone(2)
+    until = time.monotonic() + 6
+    while time.monotonic() < until:
+        state = video()
+        if "running" in (state["video"]["state"], state["audio"]["state"]):
+            raise AssertionError(f"a copy of a dead flow is shown as live: video {state['video']['state']}, audio {state['audio']['state']}")
+    count = metric("input_flow_reopens_total") - before
+    if count > 4:
+        raise AssertionError(f"{count:.0f} reopens in 8 s")
+    write(NEW_Y)
+    return NEW_Y
+
+
+def dead_mirror_returns(writer):
+    """The reader was on the mirror and is back on the origin; then the dead files of the mirror return."""
+    moved(writer, False)
+    if wait_for(lambda: pixel() == NEW_Y and heard(NEW_Y), LIMIT_S) is None:
+        raise AssertionError("the mirror is not shown")
+    end(writers[-1])
+    away(source)
+    make_domain(source, DOMAIN_ID)
+    write(OLD_Y)
+    for flow in (VIDEO, AUDIO):
+        os.rename(f"{twin}/{flow}.mxl-flow", f"{work}/dead-{flow}")
+    if wait_for(lambda: pixel() == OLD_Y and heard(OLD_Y), LIMIT_S) is None:
+        raise AssertionError("the origin is not shown")
+    time.sleep(1)
+    for flow in (VIDEO, AUDIO):
+        os.rename(f"{work}/dead-{flow}", f"{twin}/{flow}.mxl-flow")
+    until = time.monotonic() + 3
+    while time.monotonic() < until:
+        state = video()
+        if (state["video"]["state"], state["audio"]["state"]) != ("running", "running") or pixel() != OLD_Y:
+            raise AssertionError(f"left the live origin: video {state['video']['state']}, audio {state['audio']['state']}, pixel {pixel()}")
+    return OLD_Y
+
+
 def gone(seconds):
     """The source is away: after the hold time the old picture is gone and the input says so."""
     time.sleep(2)
@@ -296,7 +343,7 @@ def gone(seconds):
 
 CASES = [pause, deleted, replaced, replaced_slower, replaced_raster, replaced_interlaced, replaced_after_invalid, killed,
          domain_gone, domain_gone_long, renamed, same_activation, off_on, other_domain,
-         origin_to_mirror, mirror_to_origin, there_and_back, two_dead]
+         origin_to_mirror, mirror_to_origin, there_and_back, two_dead, copied, dead_mirror_returns]
 AT_ONCE = [replaced, replaced_slower, replaced_raster, replaced_interlaced, replaced_after_invalid, renamed, same_activation,
            origin_to_mirror, mirror_to_origin]
 
