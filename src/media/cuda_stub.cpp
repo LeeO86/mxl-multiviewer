@@ -58,6 +58,11 @@ void cudaReleaseHostMemory()
 {
 }
 
+std::shared_ptr<void> cudaDetachHostMemory()
+{
+    return nullptr;
+}
+
 CudaComposeStatus cudaComposeFrame(CudaComposeDesc const&)
 {
     return CudaComposeStatus::Unavailable;

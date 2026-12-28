@@ -92,6 +92,7 @@ def refused():
 
 
 case("own id", OWN, False, False)
+case("own id in capitals", OWN, False, False, configured=OWN.upper())
 case("another id, none configured", OTHER, True, True, configured="")
 refused()
 case("another id at the stop", OWN, False, True, lambda output: domain(output, OTHER))

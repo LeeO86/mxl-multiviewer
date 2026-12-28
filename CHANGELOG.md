@@ -5,12 +5,12 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 Changes to know before the update:
 
-- **A sender can now really be switched off by NMOS.** IS-05 `master_enable: false` stops writing that flow and removes it from the disk; `true` writes it again with the same flow id. Before, the sender said "off" and went on. The state survives a restart (`senders.json` in the state directory; older versions ignore the file). The other senders and the preview go on, and `/readyz` stays 200. A controller that sets `master_enable: false` on an output now takes it off air.
-- **An output directory of another domain ends the start with exit code 78.** This is when `domain_def.json` in `MV_OUTPUT_DOMAIN_DIR` has another id than `MV_OUTPUT_DOMAIN_ID`. Nothing is written there. Before, it was only logged. Without a configured id nothing changes.
-- **`MXL_HISTORY_DURATION_NS` and `STATE_DIR` now work**, as second names of `MV_HISTORY_DURATION_NS` and `MV_STATE_DIR`. They were ignored before, so check whether they are set. Both names with different values end the start with 78. The history counts for a new output domain only; a longer one needs more shared memory.
+- **A sender can now really be switched off by NMOS.** IS-05 `master_enable: false` stops writing that flow and removes it from the disk; `true` writes it again with the same flow id. Before, the sender said "off" and went on. The state survives a restart (`senders.json` in the state directory; older versions ignore the file). The other senders and the preview go on, and `/readyz` stays 200. The log names the sender and the client (`sender_disabled`, `sender_enabled`). A controller that sets `master_enable: false` on an output now takes it off air.
+- **An output directory of another domain ends the start with exit code 78.** This is when `domain_def.json` in `MV_OUTPUT_DOMAIN_DIR` has another id than `MV_OUTPUT_DOMAIN_ID`. Nothing is written there. Before, it was only logged. Capital letters make no difference. Without a configured id nothing changes.
+- **`MXL_HISTORY_DURATION_NS` and `STATE_DIR` now work**, as second names of `MV_HISTORY_DURATION_NS` and `MV_STATE_DIR`. They were ignored before, so check whether they are set. Both names with different values, or a value that is not valid (for example `1000.5`), end the start with 78. The history counts for a new output domain only; a longer one needs more shared memory.
 - **`/livez` watches every media thread** and answers 503 when one has not moved for 10 s, with its name in the body and in the log (`media_thread_stalled`). Before, one running output was enough, and the limit was 5 s.
 - **No more image tags `X.Y` and `X`.** Use the full version. The old ones stay on 1.5.0 and older.
-- **The audio outputs state their real commit size.** `maxCommitBatchSizeHint` is now the samples of one output frame (960 at 50p, 1920 at 25p). It said 480, but 960 or 1920 samples came at once. A reader that sets its delay from the hint now waits long enough. The commits themselves are the same.
+- **The audio outputs state their real commit size.** `maxCommitBatchSizeHint` is now the samples of one output frame (960 at 50p, 1920 at 25p). It said 480, but 960 or 1920 samples came at once. A reader that sets its delay from the hint now waits long enough.
 
 Added:
 
@@ -21,7 +21,8 @@ Added:
 
 Fixed:
 
-- Audio output at 59.94 and 29.97 fps: one sample was never written after most frames, because a frame is 800.8 or 1601.6 samples long. The commits now follow each other without a hole.
+- Audio output at 59.94 and 29.97 fps: one sample was never written after most frames, because a frame is 800.8 or 1601.6 samples long. A commit there is now 800 or 801 (1601 or 1602) samples, and they follow each other without a hole.
+- When the output lost a frame, its audio was never written. It now follows with the next frame (up to 200 ms).
 
 ## 1.5.0
 
