@@ -676,13 +676,18 @@ void NmosNode::start()
     readyLock.unlock();
     // nmos-cpp does not report a failed bind: only our own node id in the answer proves that the port is ours.
     auto const self = "http://127.0.0.1:" + std::to_string(impl_->config.nmosPort) + "/x-nmos/node/v1.3/self";
-    for (int attempt = 0; attempt < 30; ++attempt)
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline)
     {
         auto const answer = httpGet(self, 500);
         if (answer.status == 200 && answer.body.find(impl_->ids.node) != std::string::npos)
         {
             logInfo("nmos_node_ready", {{"port", std::to_string(impl_->config.nmosPort)}, {"node", impl_->ids.node}});
             return;
+        }
+        if (answer.status == 200)
+        {
+            break; // another node
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }

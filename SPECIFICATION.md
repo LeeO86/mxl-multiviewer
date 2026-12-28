@@ -565,7 +565,7 @@ SIGTERM and SIGINT, within `SHUTDOWN_TIMEOUT_S`: stop HTTP, stop the preview pub
 | Code | Meaning |
 | --- | --- |
 | 0 | `--help` |
-| 75 | a port could not be bound (nmos-cpp does not report this, so the Node API must answer with the own node id within about 3 s), or another startup failure (`EX_TEMPFAIL`) |
+| 75 | a port could not be bound (nmos-cpp does not report this, so the Node API must answer with the own node id within 10 s), or another startup failure (`EX_TEMPFAIL`) |
 | 78 | invalid configuration (`EX_CONFIG`) |
 | 143 | SIGTERM or SIGINT, including a shutdown that exceeded `SHUTDOWN_TIMEOUT_S` |
 
