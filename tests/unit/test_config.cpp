@@ -593,6 +593,30 @@ TEST_CASE("tai index rounding matches MXL")
     CHECK(timestampToIndex(0, 1, 10) == UINT64_MAX);
 }
 
+TEST_CASE("very deep JSON is refused, not parsed")
+{
+    auto const repeat = [](std::string const& part, int n) {
+        std::string out;
+        for (int i = 0; i < n; ++i)
+        {
+            out += part;
+        }
+        return out;
+    };
+    auto const accepted = [](std::string const& text) {
+        std::string error;
+        json::parse(text, error);
+        return error.empty();
+    };
+    CHECK(accepted(repeat("[", 64) + repeat("]", 64)));
+    CHECK_FALSE(accepted(repeat("[", 65) + repeat("]", 65)));
+    CHECK_FALSE(accepted(repeat("[", 100000)));
+    CHECK_FALSE(accepted(repeat("{\"a\":", 60000)));
+    // Brackets one after the other, and inside a string (also after an escaped quote), do not count.
+    CHECK(accepted("[" + repeat("[],", 1000) + "{}]"));
+    CHECK(accepted("{\"a\":\"\\\"" + repeat("[{", 1000) + "\\\\\"}"));
+}
+
 TEST_CASE("domain scan keeps mirror domains and ignores unknown fields")
 {
     auto const root = std::string("/tmp/mv-domain-scan");
@@ -616,4 +640,36 @@ TEST_CASE("domain scan keeps mirror domains and ignores unknown fields")
     CHECK_FALSE(local->mirror);
     CHECK(local->label == "Cam");
     CHECK_FALSE(resolveDomain(root, "missing").has_value());
+}
+
+TEST_CASE("a mirror with the id of its origin: the domain that has the flow wins")
+{
+    auto const root = std::string("/tmp/mv-domain-same-id");
+    std::system(("rm -rf " + root + " && mkdir -p " + root + "/a-mirror " + root + "/b-origin " + root + "/c-mirror").c_str());
+    std::string const id = "11111111-1111-1111-1111-111111111111";
+    std::string const flow = "33333333-3333-3333-3333-333333333333";
+    std::ofstream(root + "/b-origin/domain_def.json") << "{\"id\":\"" << id << "\"}";
+    for (auto const* mirror : {"/a-mirror", "/c-mirror"})
+    {
+        std::ofstream(root + mirror + "/domain_def.json") << "{\"id\":\"" << id << "\",\"x-mxl-fabrics-agent\":{\"mirror\":true}}";
+    }
+    // No domain has the flow yet: the original.
+    CHECK(resolveDomain(root, id, flow)->path == root + "/b-origin");
+    std::filesystem::create_directories(root + "/c-mirror/" + flow + ".mxl-flow");
+    CHECK(resolveDomain(root, id, flow)->path == root + "/c-mirror");
+    std::filesystem::create_directories(root + "/b-origin/" + flow + ".mxl-flow");
+    CHECK(resolveDomain(root, id, flow)->path == root + "/b-origin");
+    // The reader found the flow alive in the mirror; that only counts while the flow is there.
+    CHECK(resolveDomain(root, id, flow, flowDir(root + "/c-mirror", flow))->path == root + "/c-mirror");
+    CHECK(resolveDomain(root, id, flow, flowDir(root + "/a-mirror", flow))->path == root + "/b-origin");
+    // The shared scan: a new domain, and one that is gone, count at once.
+    DomainScan scan(root);
+    CHECK(scan.resolve(id, flow, {})->path == root + "/b-origin");
+    std::string const other = "22222222-2222-2222-2222-222222222222";
+    CHECK_FALSE(scan.resolve(other, flow, {}).has_value());
+    std::filesystem::create_directories(root + "/d-new");
+    std::ofstream(root + "/d-new/domain_def.json") << "{\"id\":\"" << other << "\"}";
+    CHECK(scan.resolve(other, flow, {})->path == root + "/d-new");
+    std::filesystem::rename(root + "/d-new", root + "/e-moved");
+    CHECK(scan.resolve(other, flow, {})->path == root + "/e-moved");
 }

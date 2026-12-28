@@ -79,6 +79,8 @@ int main(int argc, char** argv)
     auto const cb = static_cast<std::uint16_t>(std::stoi(arg(argc, argv, "--cb", "512")));
     auto const cr = static_cast<std::uint16_t>(std::stoi(arg(argc, argv, "--cr", "512")));
     auto const audio = arg(argc, argv, "--audio-flow", "");
+    // Every audio sample (0.1 is -20 dBFS).
+    float const audioLevel = std::stof(arg(argc, argv, "--audio-level", "0.1"));
     // Interlaced (1.4.4): MXL stores the flow as fields, one per grain at twice --rate (25 or
     // 30000/1001 only: pass 25). Grain 2k is the first field: top for tff, bottom for bff.
     auto const interlace = arg(argc, argv, "--interlace", "");
@@ -87,10 +89,15 @@ int main(int argc, char** argv)
     int const y2 = std::stoi(arg(argc, argv, "--y2", "-1"));
     // A v210a flow (1.4.5) with this key (0 transparent .. 1023 opaque) on every pixel; progressive only.
     int const key = std::stoi(arg(argc, argv, "--key", "-1"));
+    // Every Nth grain is committed as invalid (flag set, 0 valid slices), as a gateway or a mirror does
+    // for a grain it did not receive completely.
+    int const invalidEvery = std::stoi(arg(argc, argv, "--invalid-every", "0"));
+    // After this many grains only invalid ones.
+    int const validGrains = std::stoi(arg(argc, argv, "--valid-grains", "-1"));
     if (domain.empty() || flow.empty())
     {
         std::cerr << "usage: mxl-mv-writer --domain DIR --flow UUID [--width W --height H --rate N --y Y --cb Cb --cr Cr --y2 Y --interlace tff|bff "
-                     "--key K --audio-flow UUID]\n";
+                     "--key K --audio-flow UUID --audio-level L --invalid-every N --valid-grains N]\n";
         return 2;
     }
     bool const fields = interlace == "tff" || interlace == "bff";
@@ -154,6 +161,7 @@ int main(int argc, char** argv)
             std::memcpy(field[parity].data() + rowBytes * static_cast<std::size_t>(r), frame.data() + rowBytes * static_cast<std::size_t>(2 * r + parity), rowBytes);
         }
     }
+    std::uint64_t written = 0;
     while (gRun.load())
     {
         auto const now = mxlGetCurrentIndex(&grainRate);
@@ -166,10 +174,16 @@ int main(int argc, char** argv)
         std::uint8_t* payload = nullptr;
         if (mxlFlowWriterOpenGrain(writer, index, &grain, &payload) == MXL_STATUS_OK && payload != nullptr)
         {
+            ++written;
+            bool const invalid = (invalidEvery > 0 && written % static_cast<std::uint64_t>(invalidEvery) == 0) ||
+                                 (validGrains >= 0 && written > static_cast<std::uint64_t>(validGrains));
             auto const& picture = fields ? field[static_cast<int>(index & 1u) ^ (bff ? 1 : 0)] : frame;
-            std::memcpy(payload, picture.data(), std::min<std::size_t>(picture.size(), grain.grainSize));
-            grain.validSlices = grain.totalSlices;
-            grain.flags = 0;
+            if (!invalid)
+            {
+                std::memcpy(payload, picture.data(), std::min<std::size_t>(picture.size(), grain.grainSize));
+            }
+            grain.validSlices = invalid ? 0 : grain.totalSlices;
+            grain.flags = invalid ? MXL_GRAIN_FLAG_INVALID : 0;
             mxlFlowWriterCommitGrain(writer, &grain);
         }
         if (audioWriter != nullptr)
@@ -198,7 +212,7 @@ int main(int argc, char** argv)
                         std::size_t const take = std::min(room, count - filled);
                         for (std::size_t s = 0; s < take; ++s)
                         {
-                            dst[s] = 0.1f;
+                            dst[s] = audioLevel;
                         }
                         filled += take;
                     }

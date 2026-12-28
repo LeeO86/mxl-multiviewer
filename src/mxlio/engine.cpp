@@ -43,6 +43,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -53,6 +54,11 @@ namespace
 {
 // How long an input waits for its next grain before it republishes its state.
 constexpr std::uint64_t kGrainWaitNs = 50'000'000;
+// The longest pause between two tries to open a missing domain or flow (the first is 250 ms).
+constexpr int kMaxBackoffMs = 2000;
+// Without new data for this long, look for another copy of the flow, this often.
+constexpr auto kLookForCopy = std::chrono::seconds(1);
+constexpr auto kReopenPause = std::chrono::seconds(2);
 
 struct Route
 {
@@ -237,11 +243,107 @@ Rgba tallyRgba(int tally)
         return {255, 255, 255, 255};
     }
 }
+
+// The files of a dead flow stay on disk, so "the directory exists" does not say that the flow is alive. When a
+// source moves between hosts, a mirror and its origin with the same domain id can both be here. Returns the flow
+// directory of another copy of this flow whose newest grain or sample is less than 500 ms old, or "".
+std::string findLiveCopy(std::vector<DomainInfo> const& domains, std::string const& domainId, std::string const& flowId, std::string const& currentDomain)
+{
+    std::string live;
+    for (auto const& domain : domains)
+    {
+        auto const flow = flowDir(domain.path, flowId);
+        std::error_code ec;
+        if (!live.empty() || domain.id != domainId || domain.path == currentDomain || !std::filesystem::exists(flow, ec))
+        {
+            continue;
+        }
+        auto* instance = mxlCreateInstance(domain.path.c_str(), nullptr);
+        if (instance == nullptr)
+        {
+            continue;
+        }
+        mxlFlowReader reader = nullptr;
+        mxlFlowInfo info{};
+        if (mxlCreateFlowReader(instance, flowId.c_str(), nullptr, &reader) == MXL_STATUS_OK)
+        {
+            if (mxlFlowReaderGetInfo(reader, &info) == MXL_STATUS_OK && info.runtime.headIndex != MXL_UNDEFINED_INDEX &&
+                mxlIndexToTimestamp(&info.config.common.grainRate, info.runtime.headIndex) + 500'000'000ull > mxlGetTime())
+            {
+                live = flow;
+            }
+            mxlReleaseFlowReader(instance, reader);
+        }
+        mxlDestroyInstance(instance);
+    }
+    return live;
+}
+
+// The copy a reader found alive when several directories have the routed domain id.
+struct LiveCopy
+{
+    std::string flowDir;
+    std::chrono::steady_clock::time_point lastLook{};
+
+    // New data came from this directory: another one found earlier counts no longer.
+    void keepOnly(std::string const& domainDir, std::string const& flowId)
+    {
+        if (!flowDir.empty() && flowDir != mv::flowDir(domainDir, flowId))
+        {
+            flowDir.clear();
+        }
+    }
+};
+
+// The newest index of an open flow, and whether it really moves. The first head after an open says nothing: the
+// files of a dead flow have one too. MXL calls the files of a flow that were copied invalid after every open, so
+// an open that brought no new head is only repeated every kReopenPause.
+struct HeadWatch
+{
+    using Clock = std::chrono::steady_clock;
+    std::optional<std::uint64_t> head;
+    bool moved = false;    // since the open
+    bool reopened = false; // opened again after FLOW_INVALID, and no new head since
+    Clock::time_point lastMove = Clock::now();
+    Clock::time_point lastReopen{};
+
+    void opened()
+    {
+        head.reset();
+        moved = false;
+    }
+    // True when there is a new head.
+    bool update(std::uint64_t now)
+    {
+        bool const fresh = head && *head != now;
+        head = now;
+        if (fresh)
+        {
+            moved = true;
+            reopened = false;
+            lastMove = Clock::now();
+        }
+        return fresh;
+    }
+    bool mayReopen() const
+    {
+        return !reopened || Clock::now() - lastReopen >= kReopenPause;
+    }
+    // Before an open after FLOW_INVALID; false when it only repeats the last one.
+    bool reopening()
+    {
+        bool const first = !reopened;
+        reopened = true;
+        lastReopen = Clock::now();
+        return first;
+    }
+};
 } // namespace
 
 struct Engine::Impl
 {
     Config config;
+    DomainScan domainScan{config.scanPath};
     RuntimeModel& runtime;
     LayoutBookStore& layouts;
     Metrics& metrics;
@@ -422,10 +524,34 @@ struct Engine::Impl
         }
     }
 
+    // The reader has no new data: from the next resolve() on it takes a live copy of the flow, if there is one.
+    void lookForCopy(LiveCopy& copy, int input, char const* kind, std::string const& id, std::string const& flowId, std::string const& domainDir)
+    {
+        auto const now = std::chrono::steady_clock::now();
+        if (now - copy.lastLook < kLookForCopy)
+        {
+            return;
+        }
+        copy.lastLook = now;
+        if (auto const live = findLiveCopy(*domainScan.refresh(), id, flowId, domainDir); !live.empty())
+        {
+            logInfo("input_flow_moved", {{"input", std::to_string(input)}, {"kind", kind}, {"flow", flowId}, {"path", live}});
+            copy.flowDir = live;
+        }
+    }
+
     void readerMain(int input)
     {
         mxlInstance instance = nullptr;
         mxlFlowReader video = nullptr;
+        // The domain directory `instance` was made for.
+        std::string instancePath;
+        // The newest grain taken from the open reader, valid or not. Empty after every open: a
+        // re-created flow may count at another grain rate, so indexes of the old one say nothing.
+        std::optional<std::uint64_t> lastIndex;
+        Labels const inputLabel{{"input", std::to_string(input)}};
+        metrics.inc("input_missing_grains_total", inputLabel, 0);
+        metrics.inc("input_flow_reopens_total", {{"input", std::to_string(input)}, {"kind", "video"}}, 0);
         // CUDA locks the reader's grain memory; unlock it before the reader unmaps it.
         auto const releaseVideo = [&] {
             cudaReleaseHostMemory();
@@ -434,6 +560,8 @@ struct Engine::Impl
         std::string openKey;
         // The route the grains in the snapshot came from: a re-route drops them at once.
         std::string grainsKey;
+        LiveCopy copy;
+        HeadWatch watch;
         FlowMeta meta;
         std::string metaKey;
         int backoff = 250;
@@ -586,24 +714,25 @@ struct Engine::Impl
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            auto const domain = resolveDomain(config.scanPath, route.domainId);
+            auto const domain = domainScan.resolve(route.domainId, route.flowId, copy.flowDir);
             if (!domain)
             {
                 waiting(next, "domain_not_found");
                 publishState(next);
                 std::this_thread::sleep_for(std::chrono::milliseconds(backoff));
-                backoff = std::min(5000, backoff * 2);
+                backoff = std::min(kMaxBackoffMs, backoff * 2);
                 continue;
             }
             auto const key = domain->path + "|" + route.flowId;
-            if (!next->grains.empty() && grainsKey != key)
+            auto const routeKey = route.domainId + "|" + route.flowId;
+            if (!next->grains.empty() && grainsKey != routeKey)
             {
                 // Another flow is routed now: never show the previous source under it.
                 next->grains.clear();
                 next->label.clear();
                 alarms.picture.reset();
             }
-            if (instance == nullptr || openKey.substr(0, domain->path.size()) != domain->path)
+            if (instance == nullptr || instancePath != domain->path)
             {
                 if (video != nullptr)
                 {
@@ -615,6 +744,7 @@ struct Engine::Impl
                     mxlDestroyInstance(instance);
                 }
                 instance = mxlCreateInstance(domain->path.c_str(), nullptr);
+                instancePath = domain->path;
                 openKey.clear();
             }
             if (instance == nullptr)
@@ -622,7 +752,7 @@ struct Engine::Impl
                 waiting(next, "domain_not_found");
                 publishState(next);
                 std::this_thread::sleep_for(std::chrono::milliseconds(backoff));
-                backoff = std::min(5000, backoff * 2);
+                backoff = std::min(kMaxBackoffMs, backoff * 2);
                 continue;
             }
             if (openKey != key)
@@ -635,13 +765,16 @@ struct Engine::Impl
                 if (mxlCreateFlowReader(instance, route.flowId.c_str(), nullptr, &video) != MXL_STATUS_OK)
                 {
                     video = nullptr;
+                    lookForCopy(copy, input, "video", route.domainId, route.flowId, domain->path);
                     waiting(next, "flow_not_found");
                     publishState(next);
                     std::this_thread::sleep_for(std::chrono::milliseconds(backoff));
-                    backoff = std::min(5000, backoff * 2);
+                    backoff = std::min(kMaxBackoffMs, backoff * 2);
                     continue;
                 }
                 openKey = key;
+                watch.opened();
+                lastIndex.reset();
                 backoff = 250;
             }
 
@@ -659,13 +792,28 @@ struct Engine::Impl
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 continue;
             }
+            if (watch.update(info.runtime.headIndex))
+            {
+                copy.keepOnly(domain->path, route.flowId);
+            }
+            else if (HeadWatch::Clock::now() - watch.lastMove > kLookForCopy)
+            {
+                lookForCopy(copy, input, "video", route.domainId, route.flowId, domain->path);
+            }
             mxlGrainInfo grain{};
             std::uint8_t* payload = nullptr;
             mxlStatus status = MXL_STATUS_OK;
-            if (!next->grains.empty() && next->grains.back().index >= info.runtime.headIndex)
+            if (lastIndex && *lastIndex >= info.runtime.headIndex && !watch.mayReopen())
             {
-                // Caught up: block until the next grain is committed instead of polling the head.
-                status = mxlFlowReaderGetGrain(video, next->grains.back().index + 1, kGrainWaitNs, &grain, &payload);
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                status = MXL_ERR_TIMEOUT;
+            }
+            else if (lastIndex && *lastIndex >= info.runtime.headIndex)
+            {
+                // Caught up: block until the next grain is committed instead of polling the head. Only
+                // this read past the head tells that the flow was re-created (FLOW_INVALID), so it must
+                // also happen when the last grain was invalid.
+                status = mxlFlowReaderGetGrain(video, *lastIndex + 1, kGrainWaitNs, &grain, &payload);
             }
             else
             {
@@ -687,6 +835,11 @@ struct Engine::Impl
             {
                 // The writer re-created the flow (a restart deletes and re-creates it): open the
                 // new one. The last frame holds meanwhile.
+                if (watch.reopening())
+                {
+                    logInfo("input_flow_recreated", {{"input", std::to_string(input)}, {"kind", "video"}, {"flow", route.flowId}});
+                    metrics.inc("input_flow_reopens_total", {{"input", std::to_string(input)}, {"kind", "video"}});
+                }
                 releaseVideo();
                 video = nullptr;
                 openKey.clear();
@@ -694,6 +847,17 @@ struct Engine::Impl
                 staleState(next);
                 publishState(next);
                 continue;
+            }
+            if (status == MXL_STATUS_OK)
+            {
+                // Grains without a picture: the indexes never read since the last one, and an invalid one.
+                bool const invalid = (grain.flags & MXL_GRAIN_FLAG_INVALID) != 0;
+                std::uint64_t const skipped = lastIndex && grain.index > *lastIndex ? grain.index - *lastIndex - 1 : 0;
+                if (skipped + (invalid ? 1 : 0) > 0)
+                {
+                    metrics.inc("input_missing_grains_total", inputLabel, static_cast<double>(skipped + (invalid ? 1 : 0)));
+                }
+                lastIndex = grain.index;
             }
             if (status != MXL_STATUS_OK || payload == nullptr || (grain.flags & MXL_GRAIN_FLAG_INVALID) != 0)
             {
@@ -908,7 +1072,7 @@ struct Engine::Impl
             {
                 next->grains.erase(next->grains.begin());
             }
-            grainsKey = key;
+            grainsKey = routeKey;
             ++next->grainsRead;
             metrics.inc("grains_read_total", {{"input", std::to_string(input)}});
             next->videoState = "running";
@@ -1012,14 +1176,16 @@ struct Engine::Impl
         PpmConfig ballistics;
         ballistics.clipLinear = config.clipLinear;
         std::uint64_t lastEnd = 0;
-        std::uint64_t lastHead = 0;
-        auto lastMove = std::chrono::steady_clock::now();
+        HeadWatch watch;
         Debounce silenceAlarm;
         Debounce clipAlarm;
         int backoff = 250;
         std::string prevState;
         auto& ring = *rings[static_cast<std::size_t>(input - 1)];
+        metrics.inc("input_flow_reopens_total", {{"input", std::to_string(input)}, {"kind", "audio"}}, 0);
         auto lastProbe = std::chrono::steady_clock::now();
+        auto openedAt = lastProbe;
+        LiveCopy copy;
         auto const release = [&] {
             if (reader != nullptr)
             {
@@ -1030,6 +1196,11 @@ struct Engine::Impl
         };
         // The writer re-created the flow: drop the reader and its instance, open again.
         auto const reopen = [&] {
+            if (watch.reopening())
+            {
+                logInfo("input_flow_recreated", {{"input", std::to_string(input)}, {"kind", "audio"}, {"flow", openFlow}});
+                metrics.inc("input_flow_reopens_total", {{"input", std::to_string(input)}, {"kind", "audio"}});
+            }
             release();
             if (instance != nullptr)
             {
@@ -1089,7 +1260,7 @@ struct Engine::Impl
             // Routed audio that does not arrive is silence on the wall.
             publishState(sound, true, false);
             std::this_thread::sleep_for(std::chrono::milliseconds(backoff));
-            backoff = std::min(5000, backoff * 2);
+            backoff = std::min(kMaxBackoffMs, backoff * 2);
         };
 
         while (run.load())
@@ -1113,7 +1284,8 @@ struct Engine::Impl
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            auto const domain = resolveDomain(config.scanPath, route.domainId.empty() ? videoRoute(input).domainId : route.domainId);
+            auto const domainId = route.domainId.empty() ? videoRoute(input).domainId : route.domainId;
+            auto const domain = domainScan.resolve(domainId, route.flowId, copy.flowDir);
             if (!domain)
             {
                 waitingFor(next, "domain_not_found");
@@ -1142,12 +1314,14 @@ struct Engine::Impl
                 if (mxlCreateFlowReader(instance, route.flowId.c_str(), nullptr, &reader) != MXL_STATUS_OK)
                 {
                     reader = nullptr;
+                    lookForCopy(copy, input, "audio", domainId, route.flowId, domain->path);
                     waitingFor(next, "flow_not_found");
                     continue;
                 }
                 openFlow = route.flowId;
                 backoff = 250;
-                lastHead = 0;
+                watch.opened();
+                openedAt = std::chrono::steady_clock::now();
             }
             mxlFlowInfo info{};
             if (mxlFlowReaderGetInfo(reader, &info) != MXL_STATUS_OK)
@@ -1160,12 +1334,11 @@ struct Engine::Impl
             // MV_HOLD_MS is no signal.
             auto const head = info.runtime.headIndex;
             auto const now = std::chrono::steady_clock::now();
-            if (head != lastHead)
+            if (watch.update(head))
             {
-                lastHead = head;
-                lastMove = now;
+                copy.keepOnly(domain->path, route.flowId);
             }
-            bool const moving = head != 0 && head != MXL_UNDEFINED_INDEX && now - lastMove <= std::chrono::milliseconds(config.holdMs);
+            bool const moving = watch.moved && head != 0 && head != MXL_UNDEFINED_INDEX && now - watch.lastMove <= std::chrono::milliseconds(config.holdMs);
             if (moving && head > lastEnd)
             {
                 std::size_t maxRead = 0;
@@ -1238,23 +1411,27 @@ struct Engine::Impl
                     clip = clip || next->clip[static_cast<std::size_t>(ch)];
                 }
             }
-            else
+            else if (watch.moved || now - openedAt > std::chrono::milliseconds(200))
             {
                 next->state = "no_signal";
                 resetMeters(*next);
-                // A stopped head never reads, and MXL reports a re-created flow only on a
-                // read past the head: probe once a second.
-                if (now - lastProbe >= std::chrono::seconds(1))
+            }
+            // A stopped head never reads, and MXL reports a re-created flow only on a read past the
+            // head: probe as soon as the head stands still, not only after MV_HOLD_MS.
+            if (watch.mayReopen() && now - watch.lastMove > std::chrono::milliseconds(100) && now - lastProbe >= std::chrono::milliseconds(moving ? 200 : 1000))
+            {
+                lastProbe = now;
+                mxlWrappedMultiBufferSlice probe{};
+                if (mxlFlowReaderGetSamplesNonBlocking(reader, head + 1, 1, &probe) == MXL_ERR_FLOW_INVALID)
                 {
-                    lastProbe = now;
-                    mxlWrappedMultiBufferSlice probe{};
-                    if (mxlFlowReaderGetSamplesNonBlocking(reader, head + 1, 1, &probe) == MXL_ERR_FLOW_INVALID)
-                    {
-                        reopen();
-                        publishState(next, true, false);
-                        continue;
-                    }
+                    reopen();
+                    publishState(next, silence, clip);
+                    continue;
                 }
+            }
+            if (now - watch.lastMove > kLookForCopy)
+            {
+                lookForCopy(copy, input, "audio", domainId, route.flowId, domain->path);
             }
             publishState(next, silence, clip);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
