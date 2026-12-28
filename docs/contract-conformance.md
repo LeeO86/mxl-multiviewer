@@ -19,7 +19,7 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | CFG-7 | met | There are no secrets; the export says `"secrets": false`. |
 | CFG-8 | met | Nothing is fetched at start. Pictures from URLs use the proxy and `no_proxy` (README). |
 | CFG-9 | met | The environment wins over `config.json`; `routes.json` and `layouts.json` hold no identity, address or port. |
-| MXL-1 | met | `resolveDomain()` in `src/domain/scan.cpp` scans at every try; two domains with one id: the one with the flow, then the original (the reader fix of this release, `tests/unit/test_config.cpp`). |
+| MXL-1 | met | `src/domain/scan.cpp`: one scan per second for all readers, and at once for a domain that is not in it; two domains with one id: the one with the flow, then the original (the reader fix of this release, `tests/unit/test_config.cpp`). |
 | MXL-2 | met | `Engine` creates the domain; `tests/integration/mosaic.sh`. |
 | MXL-3 | met | Log `domain_id_mismatch`, the file stays (SPECIFICATION §5.2). |
 | MXL-4 | met | Only `MV_OUTPUT_DOMAIN_DIR` is written; a mirror as output domain exits 78 (tested with the image). A directory prepared with another id is written too (log `domain_id_mismatch`), but never cleaned up or removed. |
@@ -30,7 +30,7 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | MXL-9 | met | `MV_HISTORY_DURATION_NS`, default 200 ms (the name: see CFG-6). |
 | MXL-10 | met | README "What an instance writes and needs". |
 | MXL-11 | gap | The hint of the audio flow is 480 samples, but each commit is one frame of the head: 960 samples at 50p, 1920 at 25p (`src/mxlio/engine.cpp`). Video is right (1). |
-| MXL-12 | met | `tests/integration/reopen.py`: 19 cases, the new picture and the new sound within 3 s; 9 of them also with `MV_HOLD_MS=5000`. Also a mirror and its origin with the same domain id, one of them dead. |
+| MXL-12 | met | `tests/integration/reopen.py`: 21 cases, the new picture and the new sound within 3 s; 9 of them also with `MV_HOLD_MS=5000`. Also a mirror and its origin with the same domain id, one of them dead, and copied files of a dead flow. |
 | MXL-13 | gap | Video grains are counted (`input_missing_grains_total`, `input_late_grains_total`, `input_resyncs_total`). Missing audio samples are heard as silence and are not counted. |
 | MXL-14 | met | `MV_INPUT_OFFSET_GRAINS`. |
 | MXL-15 | met | Commit in `docker/Dockerfile` and `.github/workflows/ci.yaml`. |
