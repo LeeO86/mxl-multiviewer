@@ -88,7 +88,7 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | SHD-3 | met | MediaMTX gets SIGTERM, then SIGKILL after 3 s (§8.4). |
 | SHD-4 | met | 5.1 s with a dead registry, tested with the image. |
 | SHD-5 | met | SIGKILL and start with the domain left behind, tested with the image. |
-| SHD-6 | met | Stop and start in any order; `tests/integration/nmos_state.py`. |
+| SHD-6 | met | Stop and start in any order; `tests/integration/nmos_state.py`. When two instances overlap, the one that ends leaves the domain of the other alone (`tests/integration/domain_overlap.py`). |
 | STA-1 | met | `MV_STATE_DIR`, default `/config`. |
 | STA-2 | gap | Uploaded pictures are in `<MV_STATE_DIR>/images/`, next to the operator state, not in a directory of their own setting. |
 | STA-3 | met | README "What an instance writes and needs". |
