@@ -1,45 +1,46 @@
 # Changelog
 Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## 1.5.0
 
-Contract for MXL media functions: readiness, NMOS after a format change, metrics, state files. `docs/contract-conformance.md` lists every requirement.
+Inputs come back after their flow was replaced, NMOS is right after a change of the output format, and readiness no longer depends on the registry. No setting or metric was renamed or removed.
 
-- **`/readyz` stays 200 when the registry is lost** after the node was registered once since the start. The body then says `"nmos_registered":false` and `mxl_multiviewer_nmos_registry_up` is 0. Before the first registration, and until the output flows exist, it is 503 with the reason (`output_flows`, `nmos`).
-- **After a change of the output format IS-04 was wrong**: the sender still named the old flow, with the old raster and rate. Flow, source and sender now change together with IS-05 and the flow on disk.
-- An IS-05 PATCH with `auto` on a sender set its flow id to null; it now resolves to the flow it writes. The audio sender is active on IS-04, as on IS-05. A receiver that is enabled without a `sender_id` is active on IS-04 too.
-- `/metrics` has a `# TYPE` line for every name and the `+Inf` bucket of histograms, and counters above one million are exact (they were rounded to 6 digits).
-- New metric `mxl_multiviewer_timing_trusted` (also `timing_trusted` in `/readyz`, log `timing_untrusted`): 0 when the kernel's TAI offset is not 37 s at the start.
-- State files are synced before they replace the old ones. On a full volume the old file stays and `state_write_failed` is logged; before, it could be lost.
-- **Clean-up only in the own output domain.** When `domain_def.json` in `MV_OUTPUT_DOMAIN_DIR` has another id than the configured one (log `domain_id_mismatch`), the flows of ended writers stay there, and `MXL_CLEANUP_ON_EXIT=true` does not remove the directory (log `domain_cleanup_refused`). It also stays when another domain is inside. Before, everything in it was deleted.
-- `POST /api/v1/config/import` answers with `missing_images`: pictures that the layouts use and that are not stored here.
+Changed:
+
+- **`/readyz` stays 200 when the NMOS registry is lost later**, once the node was registered since the start. For an alert use the metric `mxl_multiviewer_nmos_registry_up`; the body of `/readyz` says `"nmos_registered":false`. Before the first registration, and until the output flows exist, it is 503 with the reason (`output_flows`, `nmos`).
+- **`NMOS_PORT` in use by another process now ends the start with exit code 75**, as for the other ports. Before, the multiviewer went on without a Node API.
+- **Clean-up only in the own output domain.** When `domain_def.json` in `MV_OUTPUT_DOMAIN_DIR` has another id than the configured one (log `domain_id_mismatch`), or another domain is inside, `MXL_CLEANUP_ON_EXIT=true` does not remove the directory (log `domain_cleanup_refused`). With another id the flows of ended writers stay there too. Before, everything in it was deleted.
+- The domain also stays while another process writes a flow in it (log `domain_cleanup_skipped`). Before, when two multiviewers with the same settings overlapped for a moment, the one that stopped deleted the output domain of the other. A missing domain is made again before the next flow.
+- The web server keeps at most 256 connections, so idle connections no longer keep `/livez` and `/readyz` from answering. For a new one it closes the quietest idle one; a request in progress and WebSockets go last. The NMOS port has no such limit.
+- Malformed requests with very deep JSON are refused (400).
 - `/widgets` answers other methods than GET with 405 and `Allow: GET` (was 404).
-- A version tag now creates the GitHub release with the notes, the image digest and the deploy files. The image has the label `org.opencontainers.image.version`.
-- New `tests/integration/nmos_state.py` and `tests/integration/own_domain.py` (CI).
 
-## [Unreleased]
+Fixed, inputs that stayed on NO SIGNAL for ever:
 
-An input stayed on NO SIGNAL for ever after its flow was replaced, in four cases.
+- The flow was replaced while its last grain was invalid, or by one with a lower grain rate (for example 50p to 25p). The new flow is now opened at once.
+- A re-route to a domain whose directory name is the beginning of the current one (`mv10` to `mv1`).
+- The source moved between two directories with the same domain id (an original and its mirror) while the old files stayed. After 1 s without new data the multiviewer now looks for a copy that is alive and takes it (log `input_flow_moved`). When several directories have the domain id, the one that holds the flow is used, then the one where it is alive, then the original.
 
-- The last grain of the old flow was invalid (a sender that lost its own input, or a mirror with a gap): the multiviewer read that grain again and again and never noticed the new flow.
-- The new flow had a lower grain rate (for example 50p to 25p): it waited for a grain number that only the old flow would have reached.
-- A re-route to another domain whose directory name is the beginning of the current one (`mv10` to `mv1`): it looked for the flow in the old directory (`flow_not_found`).
-- The source moved from an origin to its mirror (or back) while both directories with the same domain id were on the host: the files of the dead flow stay on disk, and the multiviewer kept reading them. After 1 s without new data it now looks for another directory with this id whose flow is alive, and takes it (log `input_flow_moved`).
-- In the first two cases an unchanged IS-05 activation did not help. Now the new flow is opened at once.
-- The sound of a replaced flow came back only after `MV_HOLD_MS` (about 1 s with the default, 5 s with `MV_HOLD_MS=5000`), and the meter stood still until then. The new audio flow is now opened after about 0.2 s, whatever the hold time.
-- A source that comes back after a long time is shown within 3 s (the longest pause between two tries is 2 s, was 5 s).
-- When a mirror carries the domain id of its origin, the domain that holds the routed flow is used, then the one where the flow is alive, then the original.
-- Dead flow files that were copied into place: MXL calls them invalid after every open, so each input opened them again about 25 times a second, with a log line each, and the audio showed the old level as `running`. The reader now tries again every 2 s without counting, and sound is `running` only when new samples really arrive.
-- A copy of the flow found earlier in another directory is forgotten once data comes from elsewhere, so its dead files no longer take the input away from the live source.
-- The readers share one scan of the domain directories per second. Before, every reader read every `domain_def.json` at every pass: 16 inputs with 50 more domains on the host cost three cores, now a third of one (lab, CPU backend, small raster).
-- A request with very deep JSON could end the process. JSON with more than 64 levels is now refused (HTTP 400).
-- `NMOS_PORT` in use by another process: the multiviewer went on without a Node API. It now ends with exit code 75, as for the other ports.
-- About 1000 idle connections kept `/livez` and `/readyz` from answering. The web server now keeps at most 256 connections. For a new one it closes the quietest idle one; a request in progress and WebSockets go last.
+Fixed, other:
+
+- The sound of a replaced flow came back only after `MV_HOLD_MS`. It is now back after about 0.2 s, whatever the hold time.
+- A source that was away for a long time is shown within 3 s (the longest pause between two tries is 2 s, was 5 s).
+- Flow files that nobody writes were opened about 25 times a second, with a log line each, and the audio showed the old level as `running`. Now it is every 2 s, and sound is `running` only when new samples arrive.
+- Much less CPU with many domains on the host: the readers share one scan of the domain directories per second.
+- After a change of the output format, flow, source and sender on IS-04 now change together with IS-05 and the flow on disk. The sender still named the old flow, with the old raster and rate.
+- An IS-05 PATCH with `auto` on a sender now resolves to the flow it writes (it set the flow id to null). The audio sender, and a receiver that is enabled without a `sender_id`, are active on IS-04 as on IS-05.
+- `/metrics` has a `# TYPE` line for every name and the `+Inf` bucket of histograms, and counters above one million are exact.
+- State files are synced before they replace the old ones. On a full volume the old file stays and `state_write_failed` is logged.
 - A start that failed because of a used port could crash instead of ending with exit code 75.
-- With `MXL_CLEANUP_ON_EXIT=true` and two multiviewers with the same settings for a moment (the new one starts before the old one has ended), the one that stopped deleted the output domain of the other. The domain now stays while another process writes a flow in it (log `domain_cleanup_skipped`). A domain that is missing is made again before the next flow.
-- New metrics: `mxl_multiviewer_input_missing_grains_total{input}` (skipped or invalid grains) and `mxl_multiviewer_input_flow_reopens_total{input,kind}` (the flow was replaced and opened again; log `input_flow_recreated`).
-- New `tests/integration/port_taken.py` and `tests/integration/domain_overlap.py` (CI).
-- New `tests/integration/reopen.py` (CI): 21 cases for video and audio, 9 of them again with `MV_HOLD_MS=5000`. The new source has another picture and another audio level, and both must be there within 3 s. 1.4.7 fails the cases above, this version passes all.
+
+Added:
+
+- Metrics `mxl_multiviewer_input_missing_grains_total{input}` (skipped or invalid grains) and `mxl_multiviewer_input_flow_reopens_total{input,kind}` (the flow was replaced and opened again; log `input_flow_recreated`).
+- Metric `mxl_multiviewer_timing_trusted` (also `timing_trusted` in `/readyz`, log `timing_untrusted`): 0 when the kernel's TAI offset is not 37 s at the start.
+- `POST /api/v1/config/import` answers with `missing_images`: pictures that the layouts use and that are not stored here.
+- `docs/contract-conformance.md` lists every requirement of the contract for MXL media functions and how this version meets it.
+- A version tag now creates the GitHub release with these notes, the image digest and the deploy files. The image has the label `org.opencontainers.image.version`.
+- New tests in CI for replaced flows, NMOS after a format change, the own domain, used ports and overlapping instances.
 
 ## 1.4.7
 
