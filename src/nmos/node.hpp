@@ -13,7 +13,11 @@ class NmosNode
 public:
     using RouteFn = std::function<void(int input, bool video, bool enable, std::string domainId, std::string flowId, std::string senderId)>;
 
-    NmosNode(Config config, RouteFn route);
+    // IS-05 master_enable of an output's sender: tells a change, and gives the state at the start.
+    using SenderFn = std::function<void(int head, bool video, bool enable)>;
+    using SenderStateFn = std::function<bool(int head, bool video)>;
+
+    NmosNode(Config config, RouteFn route, SenderFn sender, SenderStateFn senderState);
     ~NmosNode();
 
     void start();

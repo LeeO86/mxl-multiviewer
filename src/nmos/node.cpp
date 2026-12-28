@@ -50,6 +50,8 @@ struct NmosNode::Impl
 {
     Config config;
     RouteFn route;
+    SenderFn onSender;
+    SenderStateFn senderState;
     NmosIds ids;
     std::atomic<bool> running{false};
     std::mutex readyMu;
@@ -71,16 +73,18 @@ struct NmosNode::Impl
     nmos::resource videoFlowResource(int head, std::string const& flowId, VideoFormat const& format) const;
 #endif
 
-    explicit Impl(Config cfg, RouteFn routeIn)
+    Impl(Config cfg, RouteFn routeIn, SenderFn senderIn, SenderStateFn stateIn)
         : config(std::move(cfg))
         , route(std::move(routeIn))
+        , onSender(std::move(senderIn))
+        , senderState(std::move(stateIn))
         , ids(makeNmosIds(config.nmosSeed))
     {
     }
 };
 
-NmosNode::NmosNode(Config config, RouteFn route)
-    : impl_(std::make_unique<Impl>(std::move(config), std::move(route)))
+NmosNode::NmosNode(Config config, RouteFn route, SenderFn sender, SenderStateFn senderState)
+    : impl_(std::make_unique<Impl>(std::move(config), std::move(route), std::move(sender), std::move(senderState)))
 {
 }
 
@@ -311,6 +315,17 @@ void NmosNode::start()
                     .on_set_transportfile([](nmos::resource const&, nmos::resource const&, web::json::value& transportFile) { transportFile = web::json::value::null(); })
                     .on_connection_activated([this](nmos::resource const&, nmos::resource const& connection) {
                         auto const id = su(connection.id);
+                        for (int head = 1; head <= impl_->config.outputs; ++head)
+                        {
+                            bool const video = id == impl_->ids.videoSender(head);
+                            if (video || id == impl_->ids.audioSender(head))
+                            {
+                                bool const enable = connection.data.at(U("active")).at(U("master_enable")).as_bool();
+                                impl_->onSender(head, video, enable);
+                                logInfo("nmos_sender", {{"output", std::to_string(head)}, {"kind", video ? "video" : "audio"}, {"enabled", enable ? "true" : "false"}});
+                                return;
+                            }
+                        }
                         int input = 0;
                         bool video = true;
                         bool matched = false;
@@ -445,12 +460,13 @@ void NmosNode::start()
                         nmos::insert_resource(nodeModel.node_resources, impl_->videoFlowResource(head, flowId, headCfg.format));
                         auto sender = nmos::make_sender(us(impl_->ids.videoSender(head)), us(flowId), nmos::transports::mxl, us(impl_->ids.device), {}, {}, nodeModel.settings);
                         sender.data[U("label")] = value::string(us("MV Out " + std::to_string(head) + " Video"));
-                        sender.data[U("subscription")][U("active")] = value::boolean(true);
+                        bool const videoOn = impl_->senderState(head, true);
+                        sender.data[U("subscription")][U("active")] = value::boolean(videoOn);
                         tagGroup(sender, group, "Video");
                         nmos::insert_resource(nodeModel.node_resources, std::move(sender));
                         auto connection = nmos::make_connection_mxl_sender(us(impl_->ids.videoSender(head)), domain, us(flowId));
-                        connection.data[U("active")][U("master_enable")] = value::boolean(true);
-                        connection.data[U("staged")][U("master_enable")] = value::boolean(true);
+                        connection.data[U("active")][U("master_enable")] = value::boolean(videoOn);
+                        connection.data[U("staged")][U("master_enable")] = value::boolean(videoOn);
                         connection.data[U("active")][U("transport_params")][0][U("mxl_domain_id")] = value::string(domain);
                         connection.data[U("staged")][U("transport_params")][0][U("mxl_domain_id")] = value::string(domain);
                         connection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = value::string(us(flowId));
@@ -476,14 +492,15 @@ void NmosNode::start()
                             auto audioSender = nmos::make_sender(us(impl_->ids.audioSender(head)), us(audioId), nmos::transports::mxl, us(impl_->ids.device), {}, {},
                                 nodeModel.settings);
                             audioSender.data[U("label")] = value::string(us("MV Out " + std::to_string(head) + " Audio"));
-                            audioSender.data[U("subscription")][U("active")] = value::boolean(true);
+                            bool const audioOn = impl_->senderState(head, false);
+                            audioSender.data[U("subscription")][U("active")] = value::boolean(audioOn);
                             tagGroup(audioSender, group, "Audio");
                             nmos::insert_resource(nodeModel.node_resources, std::move(audioSender));
                             auto audioConnection = nmos::make_connection_mxl_sender(us(impl_->ids.audioSender(head)), domain, us(audioId));
-                            audioConnection.data[U("active")][U("master_enable")] = value::boolean(true);
+                            audioConnection.data[U("active")][U("master_enable")] = value::boolean(audioOn);
                             audioConnection.data[U("active")][U("transport_params")][0][U("mxl_domain_id")] = value::string(domain);
                             audioConnection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = value::string(us(audioId));
-                            audioConnection.data[U("staged")][U("master_enable")] = value::boolean(true);
+                            audioConnection.data[U("staged")][U("master_enable")] = value::boolean(audioOn);
                             audioConnection.data[U("staged")][U("transport_params")][0][U("mxl_domain_id")] = value::string(domain);
                             audioConnection.data[U("staged")][U("transport_params")][0][U("mxl_flow_id")] = value::string(us(audioId));
                             nmos::insert_resource(nodeModel.connection_resources, std::move(audioConnection));

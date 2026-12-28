@@ -45,6 +45,8 @@ private:
     ImageStore* images_ = nullptr;
     std::string indexPage_;
     std::function<PreviewStatus()> previewStatus_;
+    // The thread /livez reported last, to log a change once.
+    std::string stalledLogged_;
 
     [[nodiscard]] std::string previewJson() const;
 };

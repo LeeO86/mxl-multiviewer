@@ -381,6 +381,13 @@ struct Engine::Impl
     std::mutex persistMu;
     std::vector<Route> videoRoutes;
     std::vector<Route> audioRoutes;
+    // Per head: master_enable of its senders. The head thread follows them at the next frame.
+    struct Senders
+    {
+        std::atomic<bool> video{true};
+        std::atomic<bool> audio{true};
+    };
+    std::array<Senders, 4> senders;
     std::vector<std::shared_ptr<Snap>> snaps;
     std::vector<std::shared_ptr<AudioSnap>> audioSnaps;
     std::mutex snapMu;
@@ -444,6 +451,32 @@ struct Engine::Impl
             ring = std::make_shared<AudioRing>();
         }
         senderLabels.resize(static_cast<std::size_t>(config.maxInputs));
+        if (config.nmosEnable)
+        {
+            loadSenders();
+        }
+        for (int head = 1; head <= config.outputs; ++head)
+        {
+            for (bool const video : {true, false})
+            {
+                countSender(head, video);
+            }
+        }
+    }
+
+    std::atomic<bool>& sender(int head, bool video)
+    {
+        auto& both = senders[static_cast<std::size_t>(head - 1)];
+        return video ? both.video : both.audio;
+    }
+
+    // There is an audio sender only with audio channels.
+    void countSender(int head, bool video)
+    {
+        if (video || config.heads[static_cast<std::size_t>(head - 1)].audioChannels > 0)
+        {
+            metrics.set("sender_enabled", {{"sender", "MV Out " + std::to_string(head) + (video ? " Video" : " Audio")}}, sender(head, video).load() ? 1 : 0);
+        }
     }
 
     Route videoRoute(int input)
@@ -513,16 +546,23 @@ struct Engine::Impl
         metrics.set("alarms", {{"input", std::to_string(input)}, {"name", name}}, flag ? 1 : 0);
     }
 
-    void ensureDomain()
+    void checkOutputDomain() const
     {
         if (isMirrorDomain(config.outputDomainDir))
         {
             throw ConfigError("output domain is a fabrics mirror");
         }
-        if (isMirrorDomain(config.outputDomainDir))
+        auto const existing = readDomainId(config.outputDomainDir);
+        if (existing && !config.outputDomainId.empty() && *existing != config.outputDomainId)
         {
-            throw ConfigError("output domain is a fabrics mirror");
+            throw ConfigError("MV_OUTPUT_DOMAIN_DIR " + config.outputDomainDir + " belongs to another domain: domain_def.json has the id " + *existing +
+                              ", MV_OUTPUT_DOMAIN_ID is " + config.outputDomainId);
         }
+    }
+
+    void ensureDomain()
+    {
+        checkOutputDomain();
         auto const ids = makeNmosIds(config.nmosSeed);
         domainId = config.outputDomainId.empty() ? ids.domain : config.outputDomainId;
         if (auto const existing = readDomainId(config.outputDomainDir))
@@ -600,6 +640,7 @@ struct Engine::Impl
         std::string metaKey;
         int backoff = 250;
         AlarmSet alarms;
+        std::string const beatName = "video input " + std::to_string(input);
         // CPU backend: buffers for copies of the packed grains (see SavedGrain::v210).
         std::vector<std::shared_ptr<std::vector<std::uint8_t>>> grainPool;
         // Interlaced input on the paths that need a whole packed frame in host memory (a key, the
@@ -722,6 +763,7 @@ struct Engine::Impl
 
         while (run.load())
         {
+            runtime.beat(beatName);
             auto route = videoRoute(input);
             auto next = std::make_shared<Snap>(*snap(input));
             if (!route.enable || route.flowId.empty() || route.domainId.empty())
@@ -1210,7 +1252,10 @@ struct Engine::Impl
         PpmConfig ballistics;
         ballistics.clipLinear = config.clipLinear;
         std::uint64_t lastEnd = 0;
+        // The end of the last read of the open flow, for the samples in between that were never read.
+        std::optional<std::uint64_t> readTo;
         HeadWatch watch;
+        metrics.inc("input_missing_samples_total", {{"input", std::to_string(input)}}, 0);
         Debounce silenceAlarm;
         Debounce clipAlarm;
         int backoff = 250;
@@ -1297,8 +1342,10 @@ struct Engine::Impl
             backoff = std::min(kMaxBackoffMs, backoff * 2);
         };
 
+        std::string const beatName = "audio input " + std::to_string(input);
         while (run.load())
         {
+            runtime.beat(beatName);
             auto const route = audioRoute(input);
             auto next = std::make_shared<AudioSnap>(*audioSnap(input));
             if (!route.enable || route.flowId.empty())
@@ -1355,6 +1402,7 @@ struct Engine::Impl
                 openFlow = route.flowId;
                 backoff = 250;
                 watch.opened();
+                readTo.reset();
                 openedAt = std::chrono::steady_clock::now();
             }
             mxlFlowInfo info{};
@@ -1430,6 +1478,11 @@ struct Engine::Impl
                             first += samples;
                         }
                     }
+                    if (readTo && head > *readTo + count)
+                    {
+                        metrics.inc("input_missing_samples_total", {{"input", std::to_string(input)}}, static_cast<double>(head - *readTo - count));
+                    }
+                    readTo = head;
                     lastEnd = head;
                 }
             }
@@ -1719,8 +1772,10 @@ struct Engine::Impl
         std::uint64_t version = 0;
         std::shared_ptr<OverlayFrame const> last;
         auto due = std::chrono::steady_clock::now();
+        std::string const beatName = "overlay " + std::to_string(head);
         while (run.load())
         {
+            runtime.beat(beatName);
             auto const format = runtime.headFormat(head);
             auto const layout = layouts.layout(runtime.headLayout(head));
             Layout shown = layout ? *layout : Layout{};
@@ -1779,6 +1834,7 @@ struct Engine::Impl
         if (instance == nullptr)
         {
             logError("output_domain_open_failed", {{"head", std::to_string(head)}});
+            runtime.beat("head " + std::to_string(head)); // the only one: /livez reports this head after 10 s
             return;
         }
         if (ownsOutputDomain())
@@ -1790,7 +1846,7 @@ struct Engine::Impl
         std::string audioFlow = makeNmosIds(config.nmosSeed).audioFlow(head, runtime.headAudioChannels(head));
         mxlFlowWriter videoWriter = nullptr;
         mxlFlowWriter audioWriter = nullptr;
-        auto openWriters = [&] {
+        auto const closeVideo = [&] {
             if (videoWriter != nullptr)
             {
                 // CUDA locks the writer's grain memory; unlock it before the writer unmaps it.
@@ -1798,33 +1854,79 @@ struct Engine::Impl
                 mxlReleaseFlowWriter(instance, videoWriter);
                 videoWriter = nullptr;
             }
+        };
+        auto const closeAudio = [&] {
             if (audioWriter != nullptr)
             {
                 mxlReleaseFlowWriter(instance, audioWriter);
                 audioWriter = nullptr;
             }
-            writeDomainFiles();
-            format = runtime.headFormat(head);
-            videoFlow = makeNmosIds(config.nmosSeed).videoFlow(head, format.token());
+        };
+        auto const hasAudio = [&] {
             int const channels = runtime.headAudioChannels(head);
-            audioFlow = makeNmosIds(config.nmosSeed).audioFlow(head, channels);
+            return channels == 2 || channels == 16;
+        };
+        auto const openVideo = [&] {
             auto const videoDef = videoFlowDefinition(videoFlow, "MV Out " + std::to_string(head) + " Video", "MV Out " + std::to_string(head) + ":Video",
                 format.width, format.height, format.rateNum, format.rateDen);
             if (mxlCreateFlowWriter(instance, videoDef.c_str(), "{\"maxCommitBatchSizeHint\":1}", &videoWriter, nullptr, nullptr) != MXL_STATUS_OK)
             {
                 videoWriter = nullptr;
             }
-            if (channels == 2 || channels == 16)
+        };
+        auto const openAudio = [&] {
+            auto const audioDef = audioFlowDefinition(audioFlow, "MV Out " + std::to_string(head) + " Audio", "MV Out " + std::to_string(head) + ":Audio",
+                runtime.headAudioChannels(head));
+            if (mxlCreateFlowWriter(instance, audioDef.c_str(), "{\"maxCommitBatchSizeHint\":480}", &audioWriter, nullptr, nullptr) != MXL_STATUS_OK)
             {
-                auto const audioDef = audioFlowDefinition(audioFlow, "MV Out " + std::to_string(head) + " Audio", "MV Out " + std::to_string(head) + ":Audio", channels);
-                if (mxlCreateFlowWriter(instance, audioDef.c_str(), "{\"maxCommitBatchSizeHint\":480}", &audioWriter, nullptr, nullptr) != MXL_STATUS_OK)
-                {
-                    audioWriter = nullptr;
-                }
+                audioWriter = nullptr;
             }
+        };
+        // After a failed open the next try comes after 2 s.
+        std::chrono::steady_clock::time_point lastFailure{};
+        // A writer per sender that is on, none for one that is off: MXL removes the flow with its writer.
+        auto const followSenders = [&] {
+            bool const video = sender(head, true).load();
+            bool const audio = hasAudio() && sender(head, false).load();
+            if (!video)
+            {
+                closeVideo();
+            }
+            if (!audio)
+            {
+                closeAudio();
+            }
+            bool const missing = (video && videoWriter == nullptr) || (audio && audioWriter == nullptr);
+            auto const now = std::chrono::steady_clock::now();
+            if (!missing || now - lastFailure < std::chrono::seconds(2))
+            {
+                return;
+            }
+            writeDomainFiles();
+            if (video && videoWriter == nullptr)
+            {
+                openVideo();
+            }
+            if (audio && audioWriter == nullptr)
+            {
+                openAudio();
+            }
+            if ((video && videoWriter == nullptr) || (audio && audioWriter == nullptr))
+            {
+                lastFailure = now;
+            }
+        };
+        auto openWriters = [&] {
+            closeVideo();
+            closeAudio();
+            format = runtime.headFormat(head);
+            videoFlow = makeNmosIds(config.nmosSeed).videoFlow(head, format.token());
+            audioFlow = makeNmosIds(config.nmosSeed).audioFlow(head, runtime.headAudioChannels(head));
+            lastFailure = {};
+            followSenders();
             if (onFlow)
             {
-                onFlow(head, videoFlow, audioWriter != nullptr ? audioFlow : std::string{}, format);
+                onFlow(head, videoFlow, hasAudio() ? audioFlow : std::string{}, format);
             }
         };
         openWriters();
@@ -1841,6 +1943,7 @@ struct Engine::Impl
         std::vector<std::uint8_t> packedOut;
         int cudaFailures = 0;
         int previewDiv = 0;
+        std::string const beatName = "head " + std::to_string(head);
         // WebRTC mode: this head's picture at its mosaic size (NV12).
         std::vector<std::uint8_t> previewTile;
         // CPU backend: tile workers, their images (reused), and the overlay in YCbCr.
@@ -1848,17 +1951,18 @@ struct Engine::Impl
         std::vector<Frame422> tileImages;
         PreparedOverlay prepared;
         std::uint64_t preparedVersion = 0;
-        auto const flowsOpen = [&] {
-            int const channels = runtime.headAudioChannels(head);
-            return videoWriter != nullptr && (audioWriter != nullptr || (channels != 2 && channels != 16));
-        };
         OutputView view = runtime.output(head);
+        // The flows in the status, and whether those of the senders that are on exist (/readyz).
+        auto const showFlows = [&] {
+            view.videoEnabled = sender(head, true).load();
+            view.audioEnabled = sender(head, false).load();
+            view.videoFlowId = videoFlow;
+            view.audioFlowId = audioWriter != nullptr || (hasAudio() && !view.audioEnabled) ? audioFlow : "";
+            view.flowsOpen = (videoWriter != nullptr || !view.videoEnabled) && (audioWriter != nullptr || !hasAudio() || !view.audioEnabled);
+        };
         startHeadCounters(metrics, head);
         view.domainId = domainId;
         view.backend = "cpu";
-        view.videoFlowId = videoFlow;
-        view.audioFlowId = audioWriter != nullptr ? audioFlow : "";
-        view.flowsOpen = flowsOpen();
 
         while (run.load())
         {
@@ -1887,14 +1991,13 @@ struct Engine::Impl
                     rate = mxlRational{format.rateNum, format.rateDen};
                     canvas.allocate(format.width, format.height, false);
                     index = mxlGetCurrentIndex(&rate);
-                    view.videoFlowId = videoFlow;
-                    view.audioFlowId = audioWriter != nullptr ? audioFlow : "";
-                    view.flowsOpen = flowsOpen();
                     view.format = formatToken;
                 }
                 layoutToken = runtime.headLayout(head);
                 view.layout = layoutToken;
             }
+            followSenders();
+            showFlows();
             auto const started = std::chrono::steady_clock::now();
             auto layout = layouts.layout(layoutToken);
             std::vector<Tile> tiles = layout ? layout->tiles : std::vector<Tile>{};
@@ -2229,7 +2332,7 @@ struct Engine::Impl
                 metrics.inc("output_frames_late_total", {{"head", std::to_string(head)}});
             }
             runtime.setOutput(view);
-            runtime.touch();
+            runtime.beat(beatName);
             if (++previewDiv >= std::max(1, format.rateNum / std::max(1, format.rateDen) / std::max(1, config.previewFps)))
             {
                 previewDiv = 0;
@@ -2325,6 +2428,32 @@ struct Engine::Impl
         {
             throw std::runtime_error("TSL TCP listen failed on port " + std::to_string(config.tslTcpPort));
         }
+    }
+
+    std::string sendersPath() const
+    {
+        return (std::filesystem::path(config.stateDir) / "senders.json").string();
+    }
+
+    void loadSenders()
+    {
+        std::ifstream in(sendersPath());
+        std::string const body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string error;
+        auto const root = json::parse(body, error);
+        for (int head = 1; error.empty() && root.is<picojson::object>() && head <= config.outputs; ++head)
+        {
+            for (bool const video : {true, false})
+            {
+                auto const& on = root.get(senderKey(head, video));
+                sender(head, video) = !on.is<bool>() || on.get<bool>();
+            }
+        }
+    }
+
+    static std::string senderKey(int head, bool video)
+    {
+        return "out" + std::to_string(head) + (video ? "_video" : "_audio");
     }
 
     // The content of routes.json (the caller holds routeMu).
@@ -2577,7 +2706,6 @@ void Engine::start()
     impl_->metrics.set("gpu_memory_bytes", {}, 0);
     sampleGpuMemory();
     impl_->run.store(true);
-    impl_->runtime.touch();
     for (int input = 1; input <= impl_->config.maxInputs; ++input)
     {
         impl_->threads.emplace_back([this, input] { impl_->readerMain(input); });
@@ -2624,6 +2752,35 @@ void Engine::stop()
         }
     }
     impl_->threads.clear();
+}
+
+void Engine::checkOutputDomain()
+{
+    impl_->checkOutputDomain();
+}
+
+void Engine::setSender(int head, bool video, bool enable)
+{
+    if (head < 1 || head > impl_->config.outputs || impl_->sender(head, video).exchange(enable) == enable)
+    {
+        return;
+    }
+    impl_->countSender(head, video);
+    std::lock_guard order{impl_->persistMu};
+    picojson::object all;
+    for (int out = 1; out <= impl_->config.outputs; ++out)
+    {
+        for (bool const kind : {true, false})
+        {
+            all[Impl::senderKey(out, kind)] = picojson::value(impl_->sender(out, kind).load());
+        }
+    }
+    writeFileAtomic(impl_->sendersPath(), picojson::value(all).serialize());
+}
+
+bool Engine::senderEnabled(int head, bool video) const
+{
+    return impl_->sender(head, video).load();
 }
 
 void Engine::setRoute(int input, bool video, bool enable, std::string domainId, std::string flowId, std::string senderId)

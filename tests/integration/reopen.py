@@ -132,9 +132,12 @@ def route(enable, domain_id=DOMAIN_ID, flow=VIDEO, audio=AUDIO):
 
 # Each case gets the running writer (picture OLD_Y) and returns once the source with NEW_Y is back.
 def pause(writer):
+    before = metric("input_missing_samples_total")
     writer.send_signal(signal.SIGSTOP)
     gone(5)
     writer.send_signal(signal.SIGCONT)
+    if wait_for(lambda: metric("input_missing_samples_total") - before > 4 * 48000, LIMIT_S) is None:
+        raise AssertionError(f"5 s without sound, but {metric('input_missing_samples_total') - before:.0f} missing samples")
     return OLD_Y
 
 

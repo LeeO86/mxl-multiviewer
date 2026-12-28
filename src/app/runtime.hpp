@@ -1,8 +1,10 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -81,8 +83,11 @@ struct OutputView
     std::string videoFlowId;
     std::string audioFlowId;
     std::string domainId;
-    // The head's output flows exist: its writers are open.
+    // The head's output flows exist: the writers of its senders that are on are open.
     bool flowsOpen = false;
+    // IS-05 master_enable of the head's senders.
+    bool videoEnabled = true;
+    bool audioEnabled = true;
     std::uint64_t frames = 0;
     std::uint64_t late = 0;
     std::uint64_t missed = 0;
@@ -107,7 +112,8 @@ public:
     void setNmosUp(bool up);
     void setTimingTrusted(bool trusted);
     void setGpu(bool compiled, int devices);
-    void touch();
+    // A media thread has made another pass (its first one ends its start).
+    void beat(std::string const& thread, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
     [[nodiscard]] std::vector<InputView> inputs() const;
     [[nodiscard]] std::vector<OutputView> outputs() const;
@@ -119,7 +125,8 @@ public:
     [[nodiscard]] bool nmosWasUp() const;
     [[nodiscard]] bool cudaCompiled() const;
     [[nodiscard]] int cudaDevices() const;
-    [[nodiscard]] std::uint64_t heartbeatNs() const;
+    // A media thread that made no pass for 10 s, or "" (/livez, §8.3).
+    [[nodiscard]] std::string stalledThread(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) const;
     void setHeadLayout(int index, std::string layout);
     void setHeadFormat(int index, VideoFormat format);
     void setHeadAudio(int index, int follow, int channels);
@@ -139,6 +146,6 @@ private:
     bool timingTrusted_ = true;
     bool cudaCompiled_ = false;
     int cudaDevices_ = 0;
-    std::uint64_t heartbeatNs_ = 0;
+    std::map<std::string, std::chrono::steady_clock::time_point> beats_;
 };
 } // namespace mv

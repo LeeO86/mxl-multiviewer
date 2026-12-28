@@ -139,7 +139,9 @@ int main(int argc, char** argv)
         mv::Engine engine(config, runtime, layouts, metrics, images);
         mv::NmosNode node(config, [&](int input, bool video, bool enable, std::string domain, std::string flow, std::string sender) {
             engine.setRoute(input, video, enable, std::move(domain), std::move(flow), std::move(sender));
-        });
+        },
+            [&](int head, bool video, bool enable) { engine.setSender(head, video, enable); },
+            [&](int head, bool video) { return engine.senderEnabled(head, video); });
         engine.setFlowCallback([&](int head, std::string const& videoFlow, std::string const& audioFlow, mv::VideoFormat const& format) {
             node.updateOutputFlow(head, videoFlow, audioFlow, format);
         });
@@ -181,6 +183,7 @@ int main(int argc, char** argv)
         mv::HttpServer http;
         try
         {
+            engine.checkOutputDomain();
             node.start();
             engine.start();
             // Routes restored from routes.json; outside the engine's route lock, because

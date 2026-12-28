@@ -138,10 +138,10 @@ void RuntimeModel::setGpu(bool compiled, int devices)
     cudaDevices_ = devices;
 }
 
-void RuntimeModel::touch()
+void RuntimeModel::beat(std::string const& thread, std::chrono::steady_clock::time_point now)
 {
     std::lock_guard lock{mutex_};
-    heartbeatNs_ = taiNowNs();
+    beats_[thread] = now;
 }
 
 std::vector<InputView> RuntimeModel::inputs() const
@@ -206,10 +206,17 @@ int RuntimeModel::cudaDevices() const
     return cudaDevices_;
 }
 
-std::uint64_t RuntimeModel::heartbeatNs() const
+std::string RuntimeModel::stalledThread(std::chrono::steady_clock::time_point now) const
 {
     std::lock_guard lock{mutex_};
-    return heartbeatNs_;
+    for (auto const& [thread, last] : beats_)
+    {
+        if (now - last > std::chrono::seconds(10))
+        {
+            return thread;
+        }
+    }
+    return {};
 }
 
 void RuntimeModel::setHeadLayout(int index, std::string layout)
