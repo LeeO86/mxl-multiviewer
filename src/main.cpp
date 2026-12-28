@@ -122,6 +122,14 @@ int main(int argc, char** argv)
             mv::logInfo("head_layout", {{"head", std::to_string(head)}, {"layout", start}});
         }
         mv::Metrics metrics;
+        // MXL time is TAI: with a wrong kernel offset every grain index is off. It is reported, and the start goes on.
+        auto const taiOffset = mv::taiOffsetSeconds();
+        runtime.setTimingTrusted(taiOffset == mv::kTaiUtcOffsetS);
+        if (!runtime.timingTrusted())
+        {
+            mv::logError("timing_untrusted", {{"tai_offset_s", std::to_string(taiOffset)}, {"expected_s", std::to_string(mv::kTaiUtcOffsetS)}});
+        }
+        metrics.set("timing_trusted", {}, runtime.timingTrusted() ? 1 : 0);
         // Pictures of image tiles: stored under the state folder, URLs fetched off the render path.
         mv::ImageStore images(config.stateDir + "/images");
         // Preview (§8.4): JPEG per head, or one WebRTC mosaic of the heads. Never both. The mosaic

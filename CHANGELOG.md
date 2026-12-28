@@ -1,4 +1,21 @@
 # Changelog
+Versions follow [Semantic Versioning](https://semver.org).
+
+## [Unreleased]
+
+Contract for MXL media functions: readiness, NMOS after a format change, metrics, state files. `docs/contract-conformance.md` lists every requirement.
+
+- **`/readyz` stays 200 when the registry is lost** after the node was registered once since the start. The body then says `"nmos_registered":false` and `mxl_multiviewer_nmos_registry_up` is 0. Before the first registration, and until the output flows exist, it is 503 with the reason (`output_flows`, `nmos`).
+- **After a change of the output format IS-04 was wrong**: the sender still named the old flow, with the old raster and rate. Flow, source and sender now change together with IS-05 and the flow on disk.
+- An IS-05 PATCH with `auto` on a sender set its flow id to null; it now resolves to the flow it writes. The audio sender is active on IS-04, as on IS-05. A receiver that is enabled without a `sender_id` is active on IS-04 too.
+- `/metrics` has a `# TYPE` line for every name and the `+Inf` bucket of histograms, and counters above one million are exact (they were rounded to 6 digits).
+- New metric `mxl_multiviewer_timing_trusted` (also `timing_trusted` in `/readyz`, log `timing_untrusted`): 0 when the kernel's TAI offset is not 37 s at the start.
+- State files are synced before they replace the old ones. On a full volume the old file stays and `state_write_failed` is logged; before, it could be lost.
+- **Clean-up only in the own output domain.** When `domain_def.json` in `MV_OUTPUT_DOMAIN_DIR` has another id than the configured one (log `domain_id_mismatch`), the flows of ended writers stay there, and `MXL_CLEANUP_ON_EXIT=true` does not remove the directory (log `domain_cleanup_refused`). It also stays when another domain is inside. Before, everything in it was deleted.
+- `POST /api/v1/config/import` answers with `missing_images`: pictures that the layouts use and that are not stored here.
+- `/widgets` answers other methods than GET with 405 and `Allow: GET` (was 404).
+- A version tag now creates the GitHub release with the notes, the image digest and the deploy files. The image has the label `org.opencontainers.image.version`.
+- New `tests/integration/nmos_state.py` and `tests/integration/own_domain.py` (CI).
 
 ## [Unreleased]
 
@@ -41,7 +58,7 @@ The web server no longer hangs when one browser reads the UI updates too slowly.
 
 ## 1.4.6
 
-Output counters on `/metrics` from the start (platform: dashboards showed "no data" for late and missed frames on 1.4.5).
+Output counters on `/metrics` from the start (dashboards showed "no data" for late and missed frames on 1.4.5).
 
 - `mxl_multiviewer_output_frames_late_total{head}` and `mxl_multiviewer_output_frames_missed_total{head}` were created on their first increment, so a head that had not yet been late or missed a frame had no series. This was not new in 1.4.5: the code and the output are the same in 1.4.4 (lab: both images, CPU, no inputs, 20 s: only `output_frames_total` on `/metrics`). Earlier runs only showed the series because a frame had already been late or missed.
 - Each head now exports `output_frames_total`, `output_frames_late_total` and `output_frames_missed_total` at 0 when it starts. Names, labels and meaning are unchanged.
@@ -73,15 +90,15 @@ Interlaced inputs (urgent: 1080i50 is the house format). 1.4.3 crashed (SIGSEGV,
 
 ## 1.4.3
 
-GPU driver calls (platform D-234: Xid 119 GSP RPC timeouts and Xid 154 on host-03's RTX A4000, R595).
+GPU driver calls (Xid 119 GSP RPC timeouts and Xid 154 on an RTX A4000, R595).
 
 - `mxl_multiviewer_gpu_memory_bytes` is sampled every 30 s by the main thread instead of once per composed frame by each head thread. Each sample is `cudaMemGetInfo`, one RM control (`NV2080_CTRL_CMD_FB_GET_INFO_V2`, 0x20801303) that takes the driver's API and GPU locks. 1.4.2 issued 50 per second per head, which made it the process's only steady RM traffic, and a head blocked behind any other client holding those locks. Name, labels and meaning of the metric are unchanged; it now lags by up to 30 s.
 - Lab (A16, R595.99.02, 4 × 1080p50, one head, WebRTC preview on NVENC; an `ioctl` counter on `/dev/nvidia*`, cross-checked with strace): 1.4.2 issues 50.2 RM controls per second (50.1 `FB_GET_INFO_V2` from the head thread, 0.1 NVENC `TIMER_GET_GPU_CPU_TIME_CORRELATION_INFO`); this build 0.14 per second. 0 late, 0 missed.
-- In steady state neither version maps, unmaps or frees GPU memory. Start, stop, and an input flow being opened again (about ten grain registrations and ten unregistrations per input) do; those are the operations after which the kernel driver sends the GSP a sysmembar (`NV2080_CTRL_CMD_INTERNAL_BUS_FLUSH_WITH_SYSMEMBAR`, 0x20800a70, the control in the D-234 Xid). No user-space call sends that control directly.
+- In steady state neither version maps, unmaps or frees GPU memory. Start, stop, and an input flow being opened again (about ten grain registrations and ten unregistrations per input) do; those are the operations after which the kernel driver sends the GSP a sysmembar (`NV2080_CTRL_CMD_INTERNAL_BUS_FLUSH_WITH_SYSMEMBAR`, 0x20800a70, the control in that Xid). No user-space call sends that control directly.
 
 ## 1.4.2
 
-CPU fix for the CUDA backend (platform bug: test-all's multiviewer, 8 × 1080p50 on an RTX A4000, sat at its 4-core limit, 48.5 fps and 14 % late frames; each input's reader thread used 36–42 % of a core).
+CPU fix for the CUDA backend (a multiviewer with 8 × 1080p50 on an RTX A4000 sat at its 4-core limit, 48.5 fps and 14 % late frames; each input's reader thread used 36–42 % of a core).
 
 - The black and freeze alarms read every grain on the GPU. After the upload the reader made two CPU passes over each grain: `v210LumaSum` (black, every 32nd luma sample) and `lumaHash` (freeze, every second line in full). Two small kernels on the reader's own upload stream now compute the same numbers; they are unsigned integer sums, so they equal the CPU's bit for bit. The reader takes the result back one grain later without waiting (the alarms are 20 ms later at 50 Hz). The picture path is unchanged.
 - Lab, 8 × 1080p50 on the CUDA backend (A16, Xeon Gold 6136; 4 moving and 4 flat inputs): the process went from 204 % to 83 % of a core; a reader thread from 15–20 % to 3–4 %; 0 late, 0 missed. Black and freeze fire on the same inputs as before.
@@ -97,7 +114,7 @@ Follow-up to 1.4.0.
 
 ## 1.4.0
 
-WebRTC previews of the heads as one stream, the platform's preview contract (platform spec §11.5, D-185; as mxl-webrtc-monitor 1.3.0), and operator-screen widgets. Without new settings the multiviewer behaves as 1.3.0 (JPEG previews).
+WebRTC previews of the heads as one stream, the preview contract of mxl-webrtc-monitor 1.3.0, and operator-screen widgets. Without new settings the multiviewer behaves as 1.3.0 (JPEG previews).
 
 ### Preview
 
@@ -128,7 +145,7 @@ WebRTC previews of the heads as one stream, the platform's preview contract (pla
 
 ## 1.3.0
 
-TSL 5.0 tally per field, and display options from the platform rollout of 1.2.1.
+TSL 5.0 tally per field, and display options from the first use of 1.2.1.
 
 ### Overlay
 
@@ -176,7 +193,7 @@ TSL 5.0 tally per field, and display options from the platform rollout of 1.2.1.
 
 ## 1.2.1
 
-Fixes from the platform rollout of 1.2.0.
+Fixes from the first use of 1.2.0.
 
 ### Behaviour
 
@@ -276,7 +293,7 @@ The CUDA backend no longer moves frames through the CPU. Measured on an NVIDIA A
 
 ## 1.0.0
 
-Stable settings, HTTP API, and process behaviour for the MXL platform. A later break is 2.0.0.
+Stable settings, HTTP API, and process behaviour. A later break is 2.0.0.
 
 ### Settings
 

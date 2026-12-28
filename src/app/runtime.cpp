@@ -122,6 +122,13 @@ void RuntimeModel::setNmosUp(bool up)
 {
     std::lock_guard lock{mutex_};
     nmosUp_ = up;
+    nmosWasUp_ = nmosWasUp_ || up;
+}
+
+void RuntimeModel::setTimingTrusted(bool trusted)
+{
+    std::lock_guard lock{mutex_};
+    timingTrusted_ = trusted;
 }
 
 void RuntimeModel::setGpu(bool compiled, int devices)
@@ -173,6 +180,18 @@ bool RuntimeModel::nmosUp() const
 {
     std::lock_guard lock{mutex_};
     return nmosUp_;
+}
+
+bool RuntimeModel::timingTrusted() const
+{
+    std::lock_guard lock{mutex_};
+    return timingTrusted_;
+}
+
+bool RuntimeModel::nmosWasUp() const
+{
+    std::lock_guard lock{mutex_};
+    return nmosWasUp_;
 }
 
 bool RuntimeModel::cudaCompiled() const

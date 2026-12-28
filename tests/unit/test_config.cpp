@@ -10,6 +10,7 @@
 #include "nmos/ids.hpp"
 #include "ops/api.hpp"
 #include "ops/metrics.hpp"
+#include "util/atomicfile.hpp"
 #include "util/jsonutil.hpp"
 #include "util/uuid.hpp"
 
@@ -58,8 +59,8 @@ TEST_CASE("config precedence and validation")
     auto const query = loadConfig({{"NMOS_REGISTRY_ADDRESS", "10.1.1.9"}, {"NMOS_REGISTRY_PORT", "4000"}, {"NMOS_HOST_ADDRESS", "10.1.1.8"}, {"NMOS_ENABLE", "true"}}, {});
     CHECK(query.nmosQueryAddress == "10.1.1.9");
     CHECK(query.nmosQueryPort == 4001);
-    auto const tags = loadConfig({{"NMOS_ENABLE", "false"}, {"NMOS_TAGS", "{\"urn:x-srf:production\":[\"sport-sa\"],\"urn:x-srf:function\":[\"mv1\"]}"}}, {});
-    CHECK(tags.nmosTags.at("urn:x-srf:production").at(0) == "sport-sa");
+    auto const tags = loadConfig({{"NMOS_ENABLE", "false"}, {"NMOS_TAGS", "{\"urn:x-example:production\":[\"show\"],\"urn:x-example:function\":[\"mv1\"]}"}}, {});
+    CHECK(tags.nmosTags.at("urn:x-example:production").at(0) == "show");
     CHECK(tags.cleanupOnExit == false);
     CHECK(tags.stateDir == "/config");
     CHECK_THROWS_AS(loadConfig({{"NMOS_HOST_ADDRESS", "127.0.0.1"}, {"NMOS_ENABLE", "true"}}, {}), ConfigError);
@@ -471,6 +472,101 @@ TEST_CASE("an activation is not lost to the composer's status report")
     CHECK(runtime.headLayout(1) == "3x3");
     CHECK(runtime.headAudioFollow(1) == 4);
     CHECK(runtime.output(1).frames == 10);
+}
+
+TEST_CASE("readyz: output flows, then one registration, which a lost registry does not take back")
+{
+    std::map<std::string, std::string> env{{"MV_BACKEND", "cpu"}, {"NMOS_REGISTRY_ADDRESS", "192.0.2.1"}, {"MV_OUTPUTS", "2"}};
+    ConfigStore store(env, std::nullopt);
+    auto const cfg = store.effectiveConfig();
+    LayoutBookStore layouts(cfg.maxInputs, cfg.activeLayout, "");
+    RuntimeModel runtime(cfg);
+    Metrics metrics;
+    Api api(cfg, store, layouts, runtime, metrics);
+    auto const ready = [&](int status, std::string const& part) {
+        auto const response = api.handle(HttpRequest{"GET", "/readyz", {}, {}, {}});
+        CAPTURE(response.body);
+        CHECK(response.status == status);
+        CHECK(response.body.find(part) != std::string::npos);
+    };
+    runtime.touch();
+    ready(503, R"("output_flows":false,"nmos":false)");
+    for (int head = 1; head <= 2; ++head)
+    {
+        ready(503, R"("output_flows":false)");
+        auto view = runtime.output(head);
+        view.flowsOpen = true;
+        runtime.setOutput(view);
+    }
+    ready(503, R"("output_flows":true,"nmos":false)");
+    runtime.setNmosUp(true);
+    ready(200, R"("nmos_registered":true)");
+    runtime.setNmosUp(false);
+    ready(200, R"("nmos_registered":false)");
+    runtime.setTimingTrusted(false);
+    ready(200, R"("timing_trusted":false)");
+}
+
+TEST_CASE("metrics: a TYPE line per name, whole counters, the +Inf bucket")
+{
+    Metrics metrics;
+    metrics.inc("a_total", {{"head", "1"}}, 12345678);
+    metrics.inc("a_total_b_total", {}, 1);
+    metrics.inc("a_total", {{"head", "2"}}, 1);
+    metrics.set("up", {}, 1);
+    metrics.observe("compose_seconds", {{"head", "1"}}, 100);
+    auto const text = metrics.render();
+    CAPTURE(text);
+    CHECK(text.find("# TYPE mxl_multiviewer_a_total counter\nmxl_multiviewer_a_total{head=\"1\"} 12345678\nmxl_multiviewer_a_total{head=\"2\"} 1\n") != std::string::npos);
+    CHECK(text.find("# TYPE mxl_multiviewer_up gauge\nmxl_multiviewer_up 1\n") != std::string::npos);
+    CHECK(text.find("# TYPE mxl_multiviewer_compose_seconds histogram\n") != std::string::npos);
+    CHECK(text.find("mxl_multiviewer_compose_seconds_bucket{le=\"+Inf\",head=\"1\"} 1\n") != std::string::npos);
+    std::size_t types = 0;
+    for (auto at = text.find("# TYPE"); at != std::string::npos; at = text.find("# TYPE", at + 1))
+    {
+        ++types;
+    }
+    CHECK(types == 4);
+}
+
+TEST_CASE("a state file that cannot be written keeps its old content")
+{
+    auto const dir = std::string("/tmp/mv-atomic-test");
+    std::system(("rm -rf " + dir + " && mkdir -p " + dir).c_str());
+    auto const path = dir + "/state.json";
+    CHECK(writeFileAtomic(path, "first"));
+    CHECK(writeFileAtomic(path, "second"));
+    CHECK(readFile(path) == "second");
+    CHECK_FALSE(std::filesystem::exists(path + ".tmp"));
+    // /dev/full takes no byte: a full volume.
+    std::filesystem::create_symlink("/dev/full", path + ".tmp");
+    CHECK_FALSE(writeFileAtomic(path, "third"));
+    CHECK(readFile(path) == "second");
+}
+
+TEST_CASE("an import names the pictures that are not here; /widgets only takes GET")
+{
+    auto const dir = std::string("/tmp/mv-import-test");
+    std::system(("rm -rf " + dir + " && mkdir -p " + dir).c_str());
+    ConfigStore store({{"NMOS_ENABLE", "false"}, {"MV_BACKEND", "cpu"}, {"MV_STATE_DIR", dir}}, dir + "/config.json");
+    auto const cfg = store.effectiveConfig();
+    LayoutBookStore layouts(cfg.maxInputs, cfg.activeLayout, "");
+    RuntimeModel runtime(cfg);
+    Metrics metrics;
+    ImageStore images(dir + "/images");
+    Api api(cfg, store, layouts, runtime, metrics);
+    api.setImages(images);
+    auto const layout = R"({"version":1,"name":"logo","tiles":[{"id":"i","content":"image","image_file":"logo.png","rect":{"x":0,"y":0,"w":1,"h":1}}]})";
+    REQUIRE(api.handle(HttpRequest{"PUT", "/api/v1/layouts/logo", {}, layout, {}}).status == 200);
+    auto const document = api.handle(HttpRequest{"GET", "/api/v1/config/export", {}, {}, {}}).body;
+    auto const imported = api.handle(HttpRequest{"POST", "/api/v1/config/import", {}, document, {}});
+    CAPTURE(imported.body);
+    CHECK(imported.status == 200);
+    CHECK(imported.body.find(R"("missing_images":["logo.png"])") != std::string::npos);
+
+    auto const refused = api.handle(HttpRequest{"POST", "/widgets", {}, "{}", {}});
+    CHECK(refused.status == 405);
+    CHECK(refused.headers == std::vector<std::pair<std::string, std::string>>{{"Allow", "GET"}});
 }
 
 TEST_CASE("uuid v5 ids")

@@ -1,4 +1,4 @@
-# Pod network. The platform reaches the UI through ingress; MXL domains are the
+# Pod network. The UI is reached through ingress; MXL domains are the
 # hostPath below, not the host network. GPU nodes: use deploy/mxl-multiviewer-gpu.yaml.
 apiVersion: v1
 kind: ConfigMap
@@ -16,7 +16,7 @@ data:
   NMOS_DNS_SD: "false"
   NMOS_SEED: example-multiviewer
   NMOS_LABEL: multiviewer
-  NMOS_TAGS: '{"urn:x-srf:production":["example"],"urn:x-srf:function":["multiviewer"]}'
+  NMOS_TAGS: '{"urn:x-example:production":["example"],"urn:x-example:function":["multiviewer"]}'
   NMOS_REGISTRY_ADDRESS: nmos-registry.nmos.svc
   NMOS_REGISTRY_PORT: "3210"
   NMOS_PORT: "3262"

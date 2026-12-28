@@ -41,7 +41,8 @@ public:
     [[nodiscard]] std::vector<std::string> names() const;
 
 private:
-    void persistUnlocked();
+    // Writes the book to its file; releases the lock first.
+    void persist(std::unique_lock<std::mutex>& lock);
     [[nodiscard]] bool hasUnlocked(std::string const& name) const;
 
     int maxInputs_;

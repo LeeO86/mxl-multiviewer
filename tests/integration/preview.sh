@@ -190,9 +190,9 @@ start_shared() {
   SHARED_PID=$!
 }
 start_shared
-start_mv shared MV_PREVIEW_MODE=webrtc PREVIEW_PUBLISH_URL="rtsp://127.0.0.1:${SHARED_RTSP_PORT}" PREVIEW_PATH_PREFIX=test-all/mv1
+start_mv shared MV_PREVIEW_MODE=webrtc PREVIEW_PUBLISH_URL="rtsp://127.0.0.1:${SHARED_RTSP_PORT}" PREVIEW_PATH_PREFIX=show/mv1
 wait_state publishing 30
-wait_describe "$SHARED_RTSP_PORT" test-all/mv1/heads 10
+wait_describe "$SHARED_RTSP_PORT" show/mv1/heads 10
 [[ "$(statusz "p['publish'], 'mediamtx' in p, p['publish_url']")" == "('shared', False, 'rtsp://127.0.0.1:${SHARED_RTSP_PORT}')" ]] || {
   echo "shared: statusz $(statusz p)" >&2
   exit 1
@@ -204,6 +204,6 @@ SHARED_PID=""
 wait_state error 15
 start_shared
 wait_state publishing 30
-wait_describe "$SHARED_RTSP_PORT" test-all/mv1/heads 10
+wait_describe "$SHARED_RTSP_PORT" show/mv1/heads 10
 stop_mv
 echo "shared mode: ok"

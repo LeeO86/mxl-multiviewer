@@ -1,5 +1,6 @@
 #include "media/imagestore.hpp"
 
+#include "util/atomicfile.hpp"
 #include "util/fetch.hpp"
 #include "util/logging.hpp"
 
@@ -100,18 +101,7 @@ std::variant<ImageStore::Info, std::string> ImageStore::save(std::string const& 
     }
     std::error_code ec;
     std::filesystem::create_directories(dir_, ec);
-    auto const path = std::filesystem::path(dir_) / name;
-    auto const tmp = path.string() + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        if (!out)
-        {
-            return std::string("cannot write the picture");
-        }
-    }
-    std::filesystem::rename(tmp, path, ec);
-    if (ec)
+    if (!writeFileAtomic((std::filesystem::path(dir_) / name).string(), bytes))
     {
         return std::string("cannot write the picture");
     }

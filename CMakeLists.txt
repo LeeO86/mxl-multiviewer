@@ -62,6 +62,7 @@ add_library(mv-core STATIC
     src/layout/book.cpp
     src/util/httpclient.cpp
     src/util/fetch.cpp
+    src/util/atomicfile.cpp
     src/media/image.cpp
     src/media/imagestore.cpp
     src/app/runtime.cpp

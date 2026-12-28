@@ -81,6 +81,8 @@ struct OutputView
     std::string videoFlowId;
     std::string audioFlowId;
     std::string domainId;
+    // The head's output flows exist: its writers are open.
+    bool flowsOpen = false;
     std::uint64_t frames = 0;
     std::uint64_t late = 0;
     std::uint64_t missed = 0;
@@ -103,6 +105,7 @@ public:
     void setOutput(OutputView view);
     void setPreview(int head, std::string jpeg);
     void setNmosUp(bool up);
+    void setTimingTrusted(bool trusted);
     void setGpu(bool compiled, int devices);
     void touch();
 
@@ -111,6 +114,9 @@ public:
     [[nodiscard]] OutputView output(int index) const;
     [[nodiscard]] std::string preview(int head) const;
     [[nodiscard]] bool nmosUp() const;
+    [[nodiscard]] bool timingTrusted() const;
+    // True once the node was registered, until the process ends (/readyz, §8.3).
+    [[nodiscard]] bool nmosWasUp() const;
     [[nodiscard]] bool cudaCompiled() const;
     [[nodiscard]] int cudaDevices() const;
     [[nodiscard]] std::uint64_t heartbeatNs() const;
@@ -129,6 +135,8 @@ private:
     std::vector<VideoFormat> formats_;
     std::vector<std::string> previews_;
     bool nmosUp_ = false;
+    bool nmosWasUp_ = false;
+    bool timingTrusted_ = true;
     bool cudaCompiled_ = false;
     int cudaDevices_ = 0;
     std::uint64_t heartbeatNs_ = 0;
