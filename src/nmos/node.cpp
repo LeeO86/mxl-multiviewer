@@ -86,6 +86,16 @@ struct NmosNode::Impl
         if (at != std::string::npos || path.find("/bulk/senders") != std::string::npos)
         {
             auto const id = at != std::string::npos ? path.substr(at + single.size(), 36) : std::string{};
+            // Only the own senders: a path can name any id, and the list must not grow.
+            bool own = id.empty();
+            for (int head = 1; head <= config.outputs; ++head)
+            {
+                own = own || id == ids.videoSender(head) || id == ids.audioSender(head);
+            }
+            if (!own)
+            {
+                return;
+            }
             std::lock_guard lock{clientMu};
             clients[id] = {++requests, address};
         }
