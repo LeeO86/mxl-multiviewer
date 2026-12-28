@@ -85,6 +85,10 @@ int main(int argc, char** argv)
     try
     {
         mv::ConfigStore store(env, std::nullopt);
+        // Without MV_CONFIG_FILE the settings saved in the UI are in the state directory.
+        auto const stateDir = store.effectiveConfig().stateDir;
+        std::filesystem::create_directories(stateDir);
+        store.ensureFile(stateDir + "/config.json");
         auto config = store.effectiveConfig();
         mv::setLogLevel(mv::parseLogLevel(config.logLevel));
         mv::setLogFormatJson(config.logFormat != "text");
@@ -108,7 +112,6 @@ int main(int argc, char** argv)
             return 78;
         }
         std::filesystem::create_directories(config.stateDir);
-        store.ensureFile(config.stateDir + "/config.json");
         mv::RuntimeModel runtime(config);
         auto layoutsPath = config.layoutsFile.empty() ? config.stateDir + "/layouts.json" : config.layoutsFile;
         mv::LayoutBookStore layouts(config.maxInputs, config.activeLayout, layoutsPath);
