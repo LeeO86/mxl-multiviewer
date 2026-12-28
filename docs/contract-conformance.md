@@ -2,7 +2,7 @@
 
 How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap, or not applicable. § means `SPECIFICATION.md`. "Tested with the image" means by hand with the container image, not in CI. A SHOULD that is not met is a gap too, or is named with "SHOULD" in the text.
 
-135 met, 15 gaps, 39 not applicable.
+134 met, 16 gaps, 39 not applicable.
 
 | Id | Status | Evidence |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | HLT-1 | met | Only the heartbeat of the process counts. |
 | HLT-2 | met | `tests/integration/nmos_state.py`, `tests/unit/test_config.cpp` "readyz". "Registered" means that the Query API has returned the node; after an unclean end this can still be the record of the old process, and `/readyz` is then 200 a moment early. |
 | HLT-3 | met | Inputs are not part of it. |
-| HLT-4 | met | `tests/integration/slow_client.sh`: 100 ms with a stalled client. At most 256 web connections, 1200 idle ones tested (`tests/unit/test_http.cpp` with 600). Not measured under full GPU load. |
+| HLT-4 | gap | The NMOS port (nmos-cpp) has no limit for connections and shares the open files with the web port: many idle connections there can keep the probes from answering. The web port is right: `tests/integration/slow_client.sh`: 100 ms with a stalled client. At most 256 web connections, 1200 idle ones tested (`tests/unit/test_http.cpp` with 600). Not measured under full GPU load. |
 | HLT-5 | not applicable | The start takes less than a second. |
 | HLT-6 | met | README "Exit codes"; 75, 78 and 143 tested with the image. |
 | SHD-1 | met | 143 after 2 to 5 s in the lab, node deleted, then the domain removed. `tests/integration/mosaic.sh`. |
