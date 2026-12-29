@@ -122,6 +122,9 @@ jobs:
       - name: Integration (senders switched on and off by IS-05)
         run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/sender_enable.py build/mxl-multiviewer build/mxl-mv-writer build/mxl-mv-sample
 
+      - name: Integration (audio of every output frame rate)
+        run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/audio_commit.py build/mxl-multiviewer build/mxl-mv-writer build/mxl-mv-sample
+
       - name: Integration (switching a large flow does not stop the output)
         run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/sender_switch.py build/mxl-multiviewer
 

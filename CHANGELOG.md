@@ -10,6 +10,7 @@ Changes to know before the update:
 - **`MXL_HISTORY_DURATION_NS` and `STATE_DIR` now work**, as second names of `MV_HISTORY_DURATION_NS` and `MV_STATE_DIR`. They were ignored before, so check whether they are set. Both names with different values, or a value that is not valid (for example `1000.5`), end the start with 78. The history counts for a new output domain only; a longer one needs more shared memory.
 - **`/livez` watches every media thread** and answers 503 when one has not moved for 10 s, with its name in the body and in the log (`media_thread_stalled`). Before, one running output was enough, and the limit was 5 s.
 - **No more image tags `X.Y` and `X`.** Use the full version. The old ones stay on 1.5.0 and older.
+- **The audio outputs state their real commit size.** `maxCommitBatchSizeHint` is now the samples of one output frame (960 at 50p, 1920 at 25p). It said 480, but 960 or 1920 samples came at once. A reader that sets its delay from the hint now waits long enough.
 
 Added:
 
@@ -17,6 +18,11 @@ Added:
 - Metric `mxl_multiviewer_input_missing_samples_total{input}`: audio samples that were not there in time or were skipped.
 - `THIRD_PARTY_LICENSES.md`: all third-party software in the image with version, licence and source. The image has the licence texts in `/usr/share/doc/mxl-multiviewer/`.
 - A release image is only built after all unit and integration tests passed on the tagged commit.
+
+Fixed:
+
+- Audio output at 59.94 and 29.97 fps: one sample was never written after most frames, because a frame is 800.8 or 1601.6 samples long. A commit there is now 800 or 801 (1601 or 1602) samples, and they follow each other without a hole.
+- When the output lost a frame, its audio was never written. It now follows with the next frame (up to 200 ms).
 
 ## 1.5.0
 

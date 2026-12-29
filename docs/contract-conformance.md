@@ -2,7 +2,7 @@
 
 How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap, or not applicable. § means `SPECIFICATION.md`. "Tested with the image" means by hand with the container image, not in CI. A SHOULD that is not met is a gap too, or is named with "SHOULD" in the text.
 
-138 met, 12 gaps, 39 not applicable.
+139 met, 11 gaps, 39 not applicable.
 
 | Id | Status | Evidence |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | MXL-8 | met | The flow id depends on the format; README says which settings change it. `tests/integration/nmos_state.py`. |
 | MXL-9 | met | `MV_HISTORY_DURATION_NS`, default 200 ms. |
 | MXL-10 | met | README "What an instance writes and needs". |
-| MXL-11 | gap | The hint of the audio flow is 480 samples, but each commit is one frame of the head: 960 samples at 50p, 1920 at 25p (`src/mxlio/engine.cpp`). Video is right (1). |
+| MXL-11 | met | The hint of the audio flow is the largest commit: the samples of one frame of the head, rounded up (960 at 50p, 801 at 59.94). Video is 1. `tests/integration/audio_commit.py`. |
 | MXL-12 | met | `tests/integration/reopen.py`: 21 cases, the new picture and the new sound within 3 s; 9 of them also with `MV_HOLD_MS=5000`. Also a mirror and its origin with the same domain id, one of them dead, and copied files of a dead flow. |
 | MXL-13 | met | Video: `input_missing_grains_total`, `input_late_grains_total`, `input_resyncs_total`. Audio: `input_missing_samples_total` (`tests/integration/reopen.py` "pause"). |
 | MXL-14 | met | `MV_INPUT_OFFSET_GRAINS`. |

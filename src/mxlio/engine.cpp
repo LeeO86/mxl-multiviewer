@@ -1870,6 +1870,10 @@ struct Engine::Impl
         };
         FlowOutput video;
         FlowOutput audio;
+        // The end of the last audio commit of the open writer.
+        std::uint64_t audioEnd = 0;
+        // The samples of one frame of the head, rounded up (801 at 59.94): the largest audio commit.
+        auto const frameSamples = [&] { return (48000 * format.rateDen + format.rateNum - 1) / format.rateNum; };
         auto const close = [&](FlowOutput& flow) {
             if (flow.writer == nullptr)
             {
@@ -1883,12 +1887,13 @@ struct Engine::Impl
                 return mxlFlowWriter{};
             });
         };
-        auto const open = [&](FlowOutput& flow, std::string definition, char const* options) {
+        auto const open = [&](FlowOutput& flow, std::string definition, int maxCommit) {
             flow.opening = true;
-            flow.job = std::async(std::launch::async, [this, instance, definition = std::move(definition), options] {
+            flow.job = std::async(std::launch::async, [this, instance, definition = std::move(definition),
+                                                          options = "{\"maxCommitBatchSizeHint\":" + std::to_string(maxCommit) + "}"] {
                 writeDomainFiles();
                 mxlFlowWriter writer = nullptr;
-                return mxlCreateFlowWriter(instance, definition.c_str(), options, &writer, nullptr, nullptr) == MXL_STATUS_OK ? writer : mxlFlowWriter{};
+                return mxlCreateFlowWriter(instance, definition.c_str(), options.c_str(), &writer, nullptr, nullptr) == MXL_STATUS_OK ? writer : mxlFlowWriter{};
             });
         };
         // Takes the result of the job, and waits for it.
@@ -1928,13 +1933,14 @@ struct Engine::Impl
                 open(video,
                     videoFlowDefinition(videoFlow, "MV Out " + std::to_string(head) + " Video", "MV Out " + std::to_string(head) + ":Video", format.width,
                         format.height, format.rateNum, format.rateDen),
-                    "{\"maxCommitBatchSizeHint\":1}");
+                    1);
             });
             followSender(audio, hasAudio() && sender(head, false).load(), [&] {
                 open(audio,
                     audioFlowDefinition(audioFlow, "MV Out " + std::to_string(head) + " Audio", "MV Out " + std::to_string(head) + ":Audio",
                         runtime.headAudioChannels(head)),
-                    "{\"maxCommitBatchSizeHint\":480}");
+                    frameSamples());
+                audioEnd = 0;
             });
         };
         auto const closeWriters = [&] {
@@ -2326,34 +2332,45 @@ struct Engine::Impl
             if (audio.writer != nullptr && follow >= 1 && follow <= config.maxInputs && (channels == 2 || channels == 16))
             {
                 auto const& ring = *rings[static_cast<std::size_t>(follow - 1)];
-                std::uint64_t const samples = std::max<std::uint64_t>(1, (48000ull * static_cast<std::uint64_t>(format.rateDen)) / static_cast<std::uint64_t>(std::max(1, format.rateNum)));
                 mxlRational audioRate{48000, 1};
-                std::uint64_t const end = mxlTimestampToIndex(&audioRate, target == 0 ? outputTime : target) + samples;
-                std::size_t maxWrite = samples;
+                std::uint64_t const end = mxlTimestampToIndex(&audioRate, target == 0 ? outputTime : target) + 48000ull * static_cast<std::uint64_t>(format.rateDen) / static_cast<std::uint64_t>(format.rateNum);
+                std::size_t const frame = static_cast<std::size_t>(frameSamples());
+                std::size_t maxWrite = frame;
                 mxlFlowWriterGetMaxWriteLengthSamples(audio.writer, &maxWrite);
-                std::size_t const count = std::min<std::size_t>(samples, maxWrite == 0 ? samples : maxWrite);
-                mxlMutableWrappedMultiBufferSlice slice{};
-                if (count > 0 && mxlFlowWriterOpenSamples(audio.writer, end, count, &slice) == MXL_STATUS_OK)
+                std::size_t const largest = maxWrite == 0 ? frame : std::min(frame, maxWrite);
+                // Go on where the last commit ended. That is one commit, of 800 or 801 samples at 59.94, and more
+                // after a lost frame. After more than 200 ms it starts anew.
+                if (audioEnd >= end || end - audioEnd > 9600)
                 {
-                    for (int ch = 0; ch < channels && ch < static_cast<int>(slice.count); ++ch)
+                    audioEnd = end - std::min<std::uint64_t>(end, frame);
+                }
+                while (audioEnd < end)
+                {
+                    std::size_t const count = std::min<std::size_t>(largest, end - audioEnd);
+                    mxlMutableWrappedMultiBufferSlice slice{};
+                    if (mxlFlowWriterOpenSamples(audio.writer, audioEnd + count, count, &slice) == MXL_STATUS_OK)
                     {
-                        std::size_t filled = 0;
-                        for (int frag = 0; frag < 2 && filled < count; ++frag)
+                        for (int ch = 0; ch < channels && ch < static_cast<int>(slice.count); ++ch)
                         {
-                            auto* pointer = static_cast<char*>(slice.base.fragments[frag].pointer);
-                            if (pointer == nullptr)
+                            std::size_t filled = 0;
+                            for (int frag = 0; frag < 2 && filled < count; ++frag)
                             {
-                                continue;
+                                auto* pointer = static_cast<char*>(slice.base.fragments[frag].pointer);
+                                if (pointer == nullptr)
+                                {
+                                    continue;
+                                }
+                                auto* dst = reinterpret_cast<float*>(pointer + static_cast<std::size_t>(ch) * slice.stride);
+                                std::size_t const room = slice.base.fragments[frag].size / sizeof(float);
+                                std::size_t const take = std::min(room, count - filled);
+                                std::fill(dst, dst + take, 0.f);
+                                ring.copy(ch, audioEnd + filled, take, dst);
+                                filled += take;
                             }
-                            auto* dst = reinterpret_cast<float*>(pointer + static_cast<std::size_t>(ch) * slice.stride);
-                            std::size_t const room = slice.base.fragments[frag].size / sizeof(float);
-                            std::size_t const take = std::min(room, count - filled);
-                            std::fill(dst, dst + take, 0.f);
-                            ring.copy(ch, (end - count) + filled, take, dst);
-                            filled += take;
                         }
+                        mxlFlowWriterCommitSamples(audio.writer);
                     }
-                    mxlFlowWriterCommitSamples(audio.writer);
+                    audioEnd += count;
                 }
             }
             auto const elapsed = std::chrono::steady_clock::now() - started;
