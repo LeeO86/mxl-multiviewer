@@ -185,8 +185,7 @@ def main():
         frames = output_frames()
         time.sleep(1)
         expect("a new format while the state volume hangs: the output goes on", output_frames() > frames + 10, f"{frames} -> {output_frames()}")
-        with open(fifo) as text:
-            text.read()
+        os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # does not wait when nobody writes; stays open to the end
         activation.join()
         time.sleep(1)
         agree("after the hang", (320, 180), 25)
