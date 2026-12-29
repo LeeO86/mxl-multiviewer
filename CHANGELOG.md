@@ -3,6 +3,8 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## 1.6.0
+
 Changes to know before the update:
 
 - **A sender can now really be switched off by NMOS.** IS-05 `master_enable: false` stops writing that flow and removes it from the disk; `true` writes it again with the same flow id. Before, the sender said "off" and went on. The state survives a restart (`senders.json` in the state directory; older versions ignore the file). The other senders and the preview go on, and `/readyz` stays 200. The log names the sender and the client (`sender_disabled`, `sender_enabled`). A controller that sets `master_enable: false` on an output now takes it off air.
