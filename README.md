@@ -313,6 +313,8 @@ Hardware targets are in `docs/performance.md`. They have not been measured on an
 
 ## License
 
-Apache-2.0. Vendored `third_party/doctest`, `picojson`, `stb`, and `font8x8_basic.h` keep their own notices. DejaVu Sans in `third_party/dejavu/` is under its own license. Blend2D 0.21.2 and the asmjit it ships are fetched at configure time and linked statically. Image tiles link the system libraries libcurl (curl licence, MIT-style) and libwebp with libwebpdemux (BSD-3-Clause). The WebRTC preview links the system FFmpeg libraries (LGPL; Ubuntu builds them with x264, so the image's libraries are GPL-2.0-or-later). The image carries the MediaMTX binary (MIT, licence in `/usr/share/doc/mediamtx/LICENSE`).
+**The source code in this repository is Apache-2.0**, except for the third-party files named below. **The container image is not only Apache-2.0:** the program in it is linked with Ubuntu's build of FFmpeg, which is under the GPL (version 2 or later). Who passes the image on has to follow the GPL (version 3 for the program as a whole).
+
+Vendored `third_party/doctest`, `picojson`, `stb`, and `font8x8_basic.h` keep their own notices. DejaVu Sans in `third_party/dejavu/` is under its own license. Blend2D 0.21.2 and the asmjit it ships are fetched at configure time and linked statically. Image tiles link the system libraries libcurl (curl licence, MIT-style) and libwebp with libwebpdemux (BSD-3-Clause). The WebRTC preview links the system FFmpeg libraries (LGPL; Ubuntu builds them with x264, so the image's libraries are GPL-2.0-or-later). The image carries the MediaMTX binary (MIT, licence in `/usr/share/doc/mediamtx/LICENSE`).
 
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) lists all third-party software in the image with version, licence and source. `docker/third-party.sh` makes it during the image build; the image has the list of its own build and all licence texts in `/usr/share/doc/mxl-multiviewer/`.

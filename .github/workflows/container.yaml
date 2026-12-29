@@ -98,7 +98,7 @@ jobs:
             org.opencontainers.image.description=MXL broadcast multiviewer
             org.opencontainers.image.source=https://github.com/LeeO86/mxl-multiviewer
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.licenses=Apache-2.0 AND MIT AND GPL-2.0-or-later
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             io.dmf.mxl.revision=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
 

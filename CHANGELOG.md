@@ -28,6 +28,7 @@ Fixed:
 - When the output lost a frame, its audio was never written. It now follows with the next frame (up to 200 ms).
 - `NMOS_REGISTRY_ADDRESS` or `NMOS_QUERY_ADDRESS` with something that is no host name or address crashed the start. It now ends with 78 and the name of the setting.
 - An IS-05 PATCH with `null` for `mxl_domain_id` or `mxl_flow_id` on a sender now means its own domain and flow, like `auto` (BCP-007-03). Before, `/active` showed `null`.
+- The licence label of the image named only Apache-2.0. It is `Apache-2.0 AND MIT AND GPL-2.0-or-later` now, because the image has MediaMTX (MIT) and Ubuntu's FFmpeg (GPL). The licence of the source code has not changed.
 
 ## 1.5.0
 
