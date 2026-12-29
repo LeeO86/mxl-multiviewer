@@ -648,8 +648,16 @@ HttpResponse Api::handle(HttpRequest const& request)
             first = false;
             auto const value = store_.effectiveValue(def.name).value_or("");
             out << "{\"key\":" << quote(def.name) << ",\"value\":" << quote(value) << ",\"source\":" << quote(settingSourceName(store_.sourceOf(def.name)))
-                << ",\"restart\":" << (def.restart ? "true" : "false") << ",\"editable\":" << (store_.sourceOf(def.name) == SettingSource::Env ? "false" : "true")
+                << ",\"restart\":" << (def.restart ? "true" : "false") << ",\"editable\":" << (store_.editable(def.name) ? "true" : "false")
                 << "}";
+        }
+        // Saved values that would have stopped the start.
+        out << "],\"file\":" << quote(store_.filePath().value_or("")) << ",\"ignored\":[";
+        first = true;
+        for (auto const& [key, entry] : store_.ignored())
+        {
+            out << (first ? "" : ",") << "{\"key\":" << quote(key) << ",\"value\":" << quote(entry.value) << ",\"error\":" << quote(entry.error) << "}";
+            first = false;
         }
         out << "]}";
         return jsonResponse(200, out.str());
@@ -756,6 +764,7 @@ HttpResponse Api::handle(HttpRequest const& request)
         }
         auto const& obj = root.get<picojson::object>();
         std::vector<std::string> skipped;
+        std::vector<std::string> skippedIdentity;
         std::vector<int> moved;
         if (auto const settings = obj.find("settings"); settings != obj.end())
         {
@@ -775,6 +784,14 @@ HttpResponse Api::handle(HttpRequest const& request)
                 if (store_.sourceOf(key) == SettingSource::Env)
                 {
                     skipped.push_back(key);
+                    continue;
+                }
+                // They say which instance this is: with those of another one there would be two with the same ids.
+                static std::set<std::string> const identity{
+                    "HOST_ID", "NMOS_SEED", "NMOS_HOST_ADDRESS", "MV_OUTPUT_DOMAIN_DIR", "MV_OUTPUT_DOMAIN_ID", "MV_STATE_DIR"};
+                if (identity.count(canonicalSetting(key)) != 0)
+                {
+                    skippedIdentity.push_back(key);
                     continue;
                 }
                 changes.emplace(key, value.get<std::string>());
@@ -840,6 +857,11 @@ HttpResponse Api::handle(HttpRequest const& request)
         for (std::size_t i = 0; i < skipped.size(); ++i)
         {
             out << (i != 0 ? "," : "") << quote(skipped[i]);
+        }
+        out << "],\"skipped_identity\":[";
+        for (std::size_t i = 0; i < skippedIdentity.size(); ++i)
+        {
+            out << (i != 0 ? "," : "") << quote(skippedIdentity[i]);
         }
         out << "],\"heads_moved\":[";
         for (std::size_t i = 0; i < moved.size(); ++i)

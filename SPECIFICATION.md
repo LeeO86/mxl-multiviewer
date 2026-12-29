@@ -120,7 +120,7 @@ A raster or rate change changes the flow token, which mints a new flow id. On IS
 - Senders' active transport params carry this process's output domain id and the current flow id. `master_enable` is true while the head is writing.
 - `master_enable: false` on a sender stops writing that flow at the next frame and removes it from the disk; `true` writes it again with the same flow id, at the next frame. Only this sender: the head goes on composing for its other sender and the preview. The sender, flow and source stay in NMOS, `subscription.active` is `master_enable`. The state is kept in `<MV_STATE_DIR>/senders.json` and is there again after a restart; it is not part of the configuration export. With `NMOS_ENABLE=false` every sender is on. A sender that is off counts as fine in `/readyz`.
 - Opening and removing a flow happens on a thread of its own, so the head loses no frame, and the audio of the output no sample, however large the video flow is. Measured with CUDA: 1080p50 with 1 s of history, no frame lost; 2160p50, now and then one frame, and its audio follows with the next one. Every change is logged as `sender_enabled` or `sender_disabled` with the sender and the address of the client (`saved state` at the start).
-- A PATCH with `auto` on a sender resolves to the domain and flow it writes. A receiver's IS-04 `subscription.active` is its `master_enable`, also without a `sender_id`.
+- A PATCH with `auto` or `null` on a sender resolves to the domain and flow it writes. A receiver's IS-04 `subscription.active` is its `master_enable`, also without a `sender_id`.
 - Output receivers are not exposed. Inputs are not senders.
 
 ### 4.3 Sender label lookup
@@ -385,6 +385,15 @@ Vue 3, embedded, no CDN. Unauthenticated, same posture as the siblings: protecte
 | POST | `/api/v1/config/import` | restore that document. Settings and layouts apply immediately. Routes are written to `routes.json` and apply on the next start (`routes_restart`). Settings set by the environment are skipped and listed in `skipped`; heads moved to the active layout are listed in `heads_moved` |
 | GET | `/api/v1/config/env` | `KEY=value` text |
 
+Saved settings:
+
+- Without `MV_CONFIG_FILE` they are in `<MV_STATE_DIR>/settings.json` and count from the next start. Versions up to 1.5.0 wrote `config.json` there and did not read it at the start; such a file is renamed once to `config.json.old` (log `old_settings_put_aside`) and not used.
+- Every start logs `settings_from_file` with the path and the names of the settings that come from the file.
+- A value in `settings.json` that makes the start impossible is ignored: it is not valid together with the environment, its port is in use for 5 s, the output directory cannot be made or belongs to another domain, or there is no GPU for `cuda`. The error `saved_setting_ignored` names the file, the setting and the reason, `GET /api/v1/config` has it in `ignored` (`key`, `value`, `error`), and the Settings tab shows it. The value stays in the file until it is changed or removed. When the environment alone is wrong, or its port is in use, the start ends as usual (78 or 75); a saved port counts when the default one is in use. A `settings.json` that cannot be read is in the list as `settings.json`, and the next save keeps it as `settings.json.broken`.
+- `MV_STATE_DIR` cannot be saved there.
+- With `MV_CONFIG_FILE` a wrong value ends the start with 78, and the error names the file.
+- An import takes every setting except `HOST_ID`, `NMOS_SEED`, `NMOS_HOST_ADDRESS`, `MV_OUTPUT_DOMAIN_DIR`, `MV_OUTPUT_DOMAIN_ID` and `MV_STATE_DIR`: they say which instance this is. The answer names them in `skipped_identity`.
+
 `PUT /api/v1/config` body is `{ "KEY": "value" | null }`. Null removes the file layer. The merge is validated before the file is replaced.
 
 Each head in `GET /api/v1/outputs` (and the WebSocket) carries `start_layout` (its start layout or null) and `start_layout_env` (the layout the environment starts it on, or null). `GET /api/v1/info` also carries `label` (node label), `grid` (`MV_GRID`), `preview_fps`, `hold_ms`, `timezone` (the IANA zone of `local` clocks: `MV_TIMEZONE`, else `TZ`, else the zone `/etc/localtime` names, else `UTC`; empty when unknown), and `utc_offset_s` (that zone's offset now). The web UI draws `local` clocks in that zone, not in the browser's. Each input in `GET /api/v1/inputs` carries `ppm_dbfs`, `hold_dbfs`, `rms_dbfs`, and `clip` per channel (16 each), and its TSL state (§7): `tsl_lh`, `tsl_rh`, `tsl_text_tally` (0 off, 1 red, 2 green, 3 amber), `tally` (the border colour: text, else RH, else LH), and `tsl_text` (the label). `/statusz` and the WebSocket carry the same input objects. Layout names in paths are percent-decoded.
@@ -439,7 +448,7 @@ Precedence: environment > `MV_CONFIG_FILE` JSON (flat object, keys are the varia
 | `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | yes | MXL root. Parent of domain directories, mirrors included |
 | `MV_OUTPUT_DOMAIN_DIR` | `/Volumes/mxl/multiviewer` | yes | output domain directory. Alias: `MXL_OUTPUT_DOMAIN_DIR` |
 | `MV_OUTPUT_DOMAIN_ID` | empty (UUIDv5) | yes | `domain_def.json` id; a directory with another id is refused (exit 78). Alias: `MXL_OUTPUT_DOMAIN_ID` |
-| `MV_STATE_DIR` | `/config` | yes | only directory this process writes for its own state: `config.json`, `layouts.json`, `routes.json`, `senders.json`, and the stored pictures in `images/`. Second name: `STATE_DIR` |
+| `MV_STATE_DIR` | `/config` | yes | only directory this process writes for its own state: `settings.json`, `layouts.json`, `routes.json`, `senders.json`, and the stored pictures in `images/`. Second name: `STATE_DIR` |
 | `MXL_CLEANUP_ON_EXIT` | false | yes | remove the output domain directory after SIGTERM |
 | `MV_BACKEND` | `auto` | yes | `auto`, `cuda`, `cpu` |
 | `MV_MAX_INPUTS` | 16 | yes | 1–32 |
@@ -576,7 +585,7 @@ SIGTERM and SIGINT, within `SHUTDOWN_TIMEOUT_S`: stop HTTP, stop the preview pub
 
 The container runs as uid/gid 1000. It also works with another uid, without Linux capabilities, with `no-new-privileges` and with a read-only root file system (writable: the MXL root, `MV_STATE_DIR` and `/tmp`).
 
-State files (`config.json`, `layouts.json`, `routes.json`, `senders.json`, `images/`) are written to a temporary file, synced and renamed. When that fails (a full volume), the old file stays, `state_write_failed` is logged and the process goes on with the change in memory.
+State files (`settings.json`, `layouts.json`, `routes.json`, `senders.json`, `images/`) are written to a temporary file, synced and renamed. When that fails (a full volume), the old file stays, `state_write_failed` is logged and the process goes on with the change in memory.
 
 ---
 
@@ -612,6 +621,7 @@ Measured on hardware, not in CI. Results are recorded in `docs/performance.md` w
 - Output domain (`tests/integration/own_domain.py`, CI): dead flows are cleaned up and the directory is removed with the own id only; it stays with another id (none configured, or changed while it runs) and with another domain inside. Another id than the configured one is exit 78, and nothing is written.
 - Senders (`tests/integration/sender_enable.py`, CI): `master_enable` false and true, twice the same, over a restart, with a new format while off, one of four senders, two MXL readers on the flow; IS-05, IS-04, status, metric and disk agree after every step.
 - Audio output (`tests/integration/audio_commit.py`, CI): at 50, 25, 59.94, 29.97 and 23.98 fps no commit is larger than the hint of the flow, and no sample is missing.
+- Saved settings (`tests/integration/saved_settings.py`, CI): a setting saved over the API is used after a restart without `MV_CONFIG_FILE`; the environment wins; the file of an old version is put aside; an import keeps the ids; a saved value that stops the start is ignored, named, and kept.
 - Switching a large flow (`tests/integration/sender_switch.py`, CI): no frame of the output is lost when a 400 MB video flow is removed and made again.
 - Preview (1.4.0): unit tests for the preview settings (precedence, validation, mode selection, never both), the tile map, the NV12 scaler and the mosaic, `/api/v1/info`, `/statusz`, `/widgets` (JSON and CORS), the widget pages (parameters, CSP, no `X-Frame-Options`), the MediaMTX config and the child supervisor. `tests/integration/preview.sh` (CI, CPU, x264): JPEG mode publishes nothing and starts no MediaMTX; own mode publishes `<prefix>/heads` to the built-in MediaMTX (RTSP DESCRIBE and HLS), refuses `/preview.jpg`, serves the map, `/widgets` with CORS and the widget page with its CSP, publishes again after that MediaMTX is killed and restarted by the supervisor (1.4.1), and stops MediaMTX on SIGTERM; shared mode publishes to a separate MediaMTX, starts none, and goes `error` and back to `publishing` when that MediaMTX stops and starts.
 - Ports in use (`tests/integration/port_taken.py`, CI): exit 75 for `NMOS_PORT` and `WEB_PORT`.

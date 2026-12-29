@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -260,6 +261,16 @@ void checkPorts(Config const& cfg)
                 throw ConfigError(ports[i].first + " collides with " + ports[j].first);
             }
         }
+    }
+}
+// Values with which nmos-cpp cannot build a URL: it ends the process.
+void checkHost(char const* name, std::string const& value)
+{
+    bool const ok = std::all_of(value.begin(), value.end(),
+        [](unsigned char c) { return std::isalnum(c) != 0 || std::strchr(".-_:/[]", c) != nullptr; });
+    if (!ok || (!value.empty() && value.front() == '/'))
+    {
+        throw ConfigError(std::string(name) + " is not a host name or address");
     }
 }
 } // namespace
@@ -795,6 +806,11 @@ Config loadConfig(std::map<std::string, std::string> const& env, std::map<std::s
     requireEnum("LOG_FORMAT", cfg.logFormat, {"json", "text"});
     cfg.shutdownTimeoutS = requireInt("SHUTDOWN_TIMEOUT_S", raw("SHUTDOWN_TIMEOUT_S"), 1, 120);
     checkPorts(cfg);
+    if (cfg.nmosEnable)
+    {
+        checkHost("NMOS_REGISTRY_ADDRESS", cfg.nmosRegistryAddress);
+        checkHost("NMOS_QUERY_ADDRESS", cfg.nmosQueryAddress);
+    }
 
     if (cfg.scanPath.empty() || cfg.outputDomainDir.empty())
     {

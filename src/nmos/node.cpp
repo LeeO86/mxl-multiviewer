@@ -68,11 +68,16 @@ struct NmosNode::Impl
         bool active = false;
     };
     std::vector<SubUpdate> pending;
+    // The newest video flow per head. Applied by the NMOS thread: an IS-05 activation holds the model lock while it
+    // writes the state file, and a head must not wait for that.
+    std::map<int, std::pair<std::string, VideoFormat>> pendingFlows;
 #if defined(MV_WITH_NMOS)
     std::thread thread;
     nmos::node_model* model = nullptr;
     // The IS-04 flow of a head's video output (the caller holds the model lock).
     nmos::resource videoFlowResource(int head, std::string const& flowId, VideoFormat const& format) const;
+    // Shows a head's new video flow on IS-04 and IS-05 (the caller holds the model lock).
+    void applyOutputFlow(int head, std::string const& videoFlowId, VideoFormat const& format);
 #endif
     // The client of the last IS-05 request per sender id, and of the last bulk request (key ""), each with its number.
     std::mutex clientMu;
@@ -153,19 +158,17 @@ std::string NmosNode::summary() const
 
 void NmosNode::updateOutputFlow(int head, std::string const& videoFlowId, std::string const& audioFlowId, VideoFormat const& format)
 {
-    (void)head;
-    (void)videoFlowId;
-    (void)format;
     // The audio flow id only depends on the channel count, which is fixed while the process runs.
     (void)audioFlowId;
+    std::lock_guard lock{impl_->pendingMu};
+    impl_->pendingFlows[head] = {videoFlowId, format};
+}
+
 #if defined(MV_WITH_NMOS)
-    if (impl_->model == nullptr)
-    {
-        return;
-    }
-    auto lock = impl_->model->write_lock();
-    auto& resources = impl_->model->node_resources;
-    auto const senderId = utility::conversions::to_string_t(impl_->ids.videoSender(head));
+void NmosNode::Impl::applyOutputFlow(int head, std::string const& videoFlowId, VideoFormat const& format)
+{
+    auto& resources = model->node_resources;
+    auto const senderId = utility::conversions::to_string_t(ids.videoSender(head));
     auto const flowId = utility::conversions::to_string_t(videoFlowId);
     auto const flowJson = web::json::value::string(flowId);
     auto const sender = nmos::find_resource(resources, {senderId, nmos::types::sender});
@@ -175,8 +178,8 @@ void NmosNode::updateOutputFlow(int head, std::string const& videoFlowId, std::s
     }
     // IS-04 (§4.1): the new flow in the place of the old one, the source's rate, the sender's flow id.
     auto const oldFlowId = sender->data.at(U("flow_id")).as_string();
-    nmos::insert_resource(resources, impl_->videoFlowResource(head, videoFlowId, format));
-    nmos::modify_resource(resources, utility::conversions::to_string_t(impl_->ids.videoSource(head)), [&](nmos::resource& source) {
+    nmos::insert_resource(resources, videoFlowResource(head, videoFlowId, format));
+    nmos::modify_resource(resources, utility::conversions::to_string_t(ids.videoSource(head)), [&](nmos::resource& source) {
         source.data[U("grain_rate")] = nmos::make_rational(nmos::rational{format.rateNum, format.rateDen});
         source.data[U("version")] = web::json::value::string(nmos::make_version());
     });
@@ -186,14 +189,13 @@ void NmosNode::updateOutputFlow(int head, std::string const& videoFlowId, std::s
     });
     nmos::erase_resource(resources, oldFlowId);
     // IS-05: the constraints name the flow id too; with the old one there, a PATCH with the new id was refused.
-    nmos::modify_resource(impl_->model->connection_resources, senderId, [&](nmos::resource& connection) {
+    nmos::modify_resource(model->connection_resources, senderId, [&](nmos::resource& connection) {
         connection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = flowJson;
         connection.data[U("staged")][U("transport_params")][0][U("mxl_flow_id")] = flowJson;
         connection.data[U("constraints")][0][U("mxl_flow_id")][U("enum")][0] = flowJson;
     });
-    impl_->model->notify();
-#endif
 }
+#endif
 
 void NmosNode::restoreRoute(int input, bool video, bool enable, std::string const& domainId, std::string const& flowId, std::string const& senderId)
 {
@@ -341,6 +343,17 @@ void NmosNode::start()
                             return;
                         }
                         auto& leg = params.at(0);
+                        // A sender has one domain and one flow: null means these, like "auto" (BCP-007-03).
+                        if (connection.type == nmos::types::sender)
+                        {
+                            for (auto const* key : {U("mxl_domain_id"), U("mxl_flow_id")})
+                            {
+                                if (leg.at(key).is_null())
+                                {
+                                    leg[key] = web::json::value::string(U("auto"));
+                                }
+                            }
+                        }
                         // A sender's only choice is the one its constraints name: the flow it writes.
                         auto const only = [&](utility::string_t const& key, web::json::value fallback) {
                             auto const& constraint = connection.data.at(U("constraints")).at(0).at(key);
@@ -638,13 +651,19 @@ void NmosNode::start()
             while (impl_->running.load())
             {
                 std::vector<Impl::SubUpdate> batch;
+                decltype(Impl::pendingFlows) flows;
                 {
                     std::lock_guard lock{impl_->pendingMu};
                     batch.swap(impl_->pending);
+                    flows.swap(impl_->pendingFlows);
                 }
-                if (!batch.empty() && impl_->model != nullptr)
+                if ((!batch.empty() || !flows.empty()) && impl_->model != nullptr)
                 {
                     auto lock = impl_->model->write_lock();
+                    for (auto const& [head, flow] : flows)
+                    {
+                        impl_->applyOutputFlow(head, flow.first, flow.second);
+                    }
                     for (auto const& update : batch)
                     {
                         auto const id = us(update.id);

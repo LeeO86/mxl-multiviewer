@@ -367,6 +367,20 @@ struct HeadWatch
 };
 } // namespace
 
+void checkOutputDomain(Config const& config)
+{
+    if (isMirrorDomain(config.outputDomainDir))
+    {
+        throw ConfigError("output domain is a fabrics mirror");
+    }
+    auto const existing = readDomainId(config.outputDomainDir);
+    if (existing && !config.outputDomainId.empty() && *existing != config.outputDomainId)
+    {
+        throw ConfigError("MV_OUTPUT_DOMAIN_DIR " + config.outputDomainDir + " belongs to another domain: domain_def.json has the id " + *existing +
+                          ", MV_OUTPUT_DOMAIN_ID is " + config.outputDomainId);
+    }
+}
+
 struct Engine::Impl
 {
     Config config;
@@ -559,23 +573,9 @@ struct Engine::Impl
         metrics.set("alarms", {{"input", std::to_string(input)}, {"name", name}}, flag ? 1 : 0);
     }
 
-    void checkOutputDomain() const
-    {
-        if (isMirrorDomain(config.outputDomainDir))
-        {
-            throw ConfigError("output domain is a fabrics mirror");
-        }
-        auto const existing = readDomainId(config.outputDomainDir);
-        if (existing && !config.outputDomainId.empty() && *existing != config.outputDomainId)
-        {
-            throw ConfigError("MV_OUTPUT_DOMAIN_DIR " + config.outputDomainDir + " belongs to another domain: domain_def.json has the id " + *existing +
-                              ", MV_OUTPUT_DOMAIN_ID is " + config.outputDomainId);
-        }
-    }
-
     void ensureDomain()
     {
-        checkOutputDomain();
+        checkOutputDomain(config);
         auto const ids = makeNmosIds(config.nmosSeed);
         domainId = config.outputDomainId.empty() ? ids.domain : config.outputDomainId;
         if (auto const existing = readDomainId(config.outputDomainDir))
@@ -2800,11 +2800,6 @@ void Engine::stop()
         }
     }
     impl_->threads.clear();
-}
-
-void Engine::checkOutputDomain()
-{
-    impl_->checkOutputDomain();
 }
 
 void Engine::setSender(int head, bool video, bool enable, std::string const& client)

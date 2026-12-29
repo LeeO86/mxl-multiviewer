@@ -24,6 +24,10 @@ struct RouteState
     std::string senderId;
 };
 
+// Throws ConfigError when the output directory is a mirror, or belongs to another domain than the configured
+// one. Writes nothing.
+void checkOutputDomain(Config const& config);
+
 class Engine
 {
 public:
@@ -32,9 +36,6 @@ public:
 
     void start();
     void stop();
-    // Before the NMOS node starts: throws ConfigError when the output directory is a mirror, or belongs to
-    // another domain than the configured one. Writes nothing.
-    void checkOutputDomain();
     // Deletes this process's output domain directory. Refuses the scan root and mirror domains.
     void removeOwnDomain();
     void setRoute(int input, bool video, bool enable, std::string domainId, std::string flowId, std::string senderId);

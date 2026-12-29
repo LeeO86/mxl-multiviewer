@@ -5,6 +5,8 @@ import { computed, onMounted, ref } from "vue";
 import { api, copyText, download, live } from "../api.js";
 
 const settings = ref([]);
+const ignored = ref([]); // saved values that would have stopped the start
+const file = ref("");
 const edits = ref({}); // key -> new string, or null to remove the file value
 const msg = ref({ kind: "", text: "" });
 const exportDoc = ref("");
@@ -27,7 +29,7 @@ const DESCRIPTIONS = {
   MXL_DOMAIN_SCAN_PATH: "MXL root: the folder that holds the domains.",
   MV_OUTPUT_DOMAIN_DIR: "Folder of the output domain this multiviewer writes.",
   MV_OUTPUT_DOMAIN_ID: "Output domain id when the domain is created (empty: from NMOS_SEED).",
-  MV_STATE_DIR: "Folder for config.json, layouts.json and routes.json.",
+  MV_STATE_DIR: "Folder for settings.json, layouts.json and routes.json.",
   MXL_CLEANUP_ON_EXIT: "Remove the output domain when the process stops.",
   MV_BACKEND: "Compositor: auto, cuda or cpu.",
   MV_MAX_INPUTS: "Number of inputs (1–32).",
@@ -125,7 +127,10 @@ function reset(s) {
 }
 
 async function load() {
-  settings.value = (await api.get("/api/v1/config")).settings;
+  const config = await api.get("/api/v1/config");
+  settings.value = config.settings;
+  ignored.value = config.ignored || [];
+  file.value = config.file || "";
 }
 
 async function save() {
@@ -165,10 +170,11 @@ async function doImport() {
   try {
     const result = await api.post("/api/v1/config/import", importText.value);
     const skipped = result.skipped?.length ? ` Skipped (set by the environment): ${result.skipped.join(", ")}.` : "";
+    const own = result.skipped_identity?.length ? ` Kept as they are here: ${result.skipped_identity.join(", ")}.` : "";
     const moved = result.heads_moved?.length ? ` Output ${result.heads_moved.join(", ")} switched to the active layout: its layout is not in the import.` : "";
     importMsg.value = {
       kind: "ok",
-      text: `Imported. Settings and layouts are saved${result.routes_restart ? "; routes apply after the next restart" : ""}. Restart the multiviewer to apply settings.${skipped}${moved}`,
+      text: `Imported. Settings and layouts are saved${result.routes_restart ? "; routes apply after the next restart" : ""}. Restart the multiviewer to apply settings.${skipped}${own}${moved}`,
     };
     await load();
     await loadExport();
@@ -193,6 +199,10 @@ onMounted(async () => {
     <p class="note">
       Precedence: environment, then the configuration file, then the default. Settings set by an environment variable (ENV) are read-only here. Saved
       values go into the configuration file and apply when the multiviewer starts. RESTART marks the settings the specification says need a restart.
+    </p>
+    <p v-for="s in ignored" :key="s.key" class="msg err">
+      <code>{{ s.key }}</code><template v-if="s.value"> = <code>{{ s.value }}</code></template> in {{ file }} is not used: {{ s.error }}. Save another value or remove it.
+      <button class="btn small secondary" @click="edits[s.key] = null">Remove</button>
     </p>
     <div class="actions" style="margin-top: 0">
       <span class="msg" :class="msg.kind" style="margin: 0">{{ msg.text }}</span>

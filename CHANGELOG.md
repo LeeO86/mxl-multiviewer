@@ -11,18 +11,25 @@ Changes to know before the update:
 - **`/livez` watches every media thread** and answers 503 when one has not moved for 10 s, with its name in the body and in the log (`media_thread_stalled`). Before, one running output was enough, and the limit was 5 s.
 - **No more image tags `X.Y` and `X`.** Use the full version. The old ones stay on 1.5.0 and older.
 - **The audio outputs state their real commit size.** `maxCommitBatchSizeHint` is now the samples of one output frame (960 at 50p, 1920 at 25p). It said 480, but 960 or 1920 samples came at once. A reader that sets its delay from the hint now waits long enough.
+- **Settings saved in the UI now count after a restart when `MV_CONFIG_FILE` is not set.** Before, they were written and shown, but the start did not read them. Only what is saved from this version on counts (`<MV_STATE_DIR>/settings.json`). An old `config.json` there is renamed to `config.json.old` at the first start and not used, so a running installation does not change. The environment still wins.
+- **An import no longer takes over who the instance is**: `HOST_ID`, `NMOS_SEED`, `NMOS_HOST_ADDRESS`, `MV_OUTPUT_DOMAIN_DIR`, `MV_OUTPUT_DOMAIN_ID` and `MV_STATE_DIR` are left out (`skipped_identity` in the answer).
 
 Added:
 
 - Metric `mxl_multiviewer_sender_enabled{sender}` (0/1), `video_enabled` and `audio_enabled` in `GET /api/v1/outputs`, and "off by NMOS" in the Preview tab.
 - Metric `mxl_multiviewer_input_missing_samples_total{input}`: audio samples that were not there in time or were skipped.
 - `THIRD_PARTY_LICENSES.md`: all third-party software in the image with version, licence and source. The image has the licence texts in `/usr/share/doc/mxl-multiviewer/`.
+- A saved setting that makes the start impossible is ignored, so the UI stays reachable: error `saved_setting_ignored` in the log, a red line in the Settings tab, `ignored` in `GET /api/v1/config`. The log line `settings_from_file` names the settings that come from the file.
 - A release image is only built after all unit and integration tests passed on the tagged commit.
 
 Fixed:
 
 - Audio output at 59.94 and 29.97 fps: one sample was never written after most frames, because a frame is 800.8 or 1601.6 samples long. A commit there is now 800 or 801 (1601 or 1602) samples, and they follow each other without a hole.
 - When the output lost a frame, its audio was never written. It now follows with the next frame (up to 200 ms).
+- `NMOS_REGISTRY_ADDRESS` or `NMOS_QUERY_ADDRESS` with something that is no host name or address crashed the start. It now ends with 78 and the name of the setting.
+- An IS-05 PATCH with `null` for `mxl_domain_id` or `mxl_flow_id` on a sender now means its own domain and flow, like `auto` (BCP-007-03). Before, `/active` showed `null`.
+- A state volume that hangs during an NMOS activation no longer stops an output that changes its format at that moment.
+- The licence label of the image named only Apache-2.0. It is `Apache-2.0 AND MIT AND GPL-2.0-or-later` now, because the image has MediaMTX (MIT) and Ubuntu's FFmpeg (GPL). The licence of the source code has not changed.
 
 ## 1.5.0
 

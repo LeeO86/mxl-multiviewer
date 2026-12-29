@@ -19,6 +19,7 @@
 #include "ops/webui_generated.hpp"
 #endif
 
+#include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -27,9 +28,12 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
 
@@ -58,6 +62,82 @@ std::map<std::string, std::string> environmentMap()
     }
     return env;
 }
+
+// Tries for 5 s, because an instance that is being replaced may still hold the port.
+bool portFree(int port, int type)
+{
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(static_cast<std::uint16_t>(port));
+    for (int i = 0; i < 20; ++i)
+    {
+        int const fd = ::socket(AF_INET, type, 0);
+        int const one = 1;
+        if (type == SOCK_STREAM)
+        {
+            ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        }
+        bool const bound = ::bind(fd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) == 0;
+        ::close(fd);
+        if (bound)
+        {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    return false;
+}
+
+// Throws when the start would fail with this configuration. Only asked for the settings saved in the UI.
+class StartCheck
+{
+public:
+    void operator()(mv::Config const& config)
+    {
+        if (config.backend == "cuda" && (!mv::cudaSupportCompiled() || !mv::cudaRuntimeAvailable()))
+        {
+            throw mv::ConfigError("MV_BACKEND=cuda, but there is no CUDA device");
+        }
+        mv::checkOutputDomain(config);
+        std::error_code ec;
+        auto directory = std::filesystem::path(config.outputDomainDir);
+        while (directory.has_relative_path() && !std::filesystem::exists(directory, ec))
+        {
+            directory = directory.parent_path();
+        }
+        if (!std::filesystem::is_directory(directory, ec) || ::access(directory.c_str(), W_OK) != 0)
+        {
+            throw mv::ConfigError("cannot write MV_OUTPUT_DOMAIN_DIR " + config.outputDomainDir);
+        }
+        requirePort("WEB_PORT", config.webPort, SOCK_STREAM);
+        if (config.nmosEnable)
+        {
+            requirePort("NMOS_PORT", config.nmosPort, SOCK_STREAM);
+        }
+        if (config.tslEnable)
+        {
+            requirePort("TSL_UDP_PORT", config.tslUdpPort, SOCK_DGRAM);
+            requirePort("TSL_TCP_PORT", config.tslTcpPort, SOCK_STREAM);
+        }
+    }
+
+private:
+    void requirePort(std::string const& name, int port, int type)
+    {
+        auto const [it, isNew] = free_.try_emplace({port, type}, false);
+        if (isNew)
+        {
+            it->second = portFree(port, type);
+        }
+        if (!it->second)
+        {
+            throw mv::ConfigError(name + " " + std::to_string(port) + " is in use");
+        }
+    }
+
+    std::map<std::pair<int, int>, bool> free_;
+};
 } // namespace
 
 int main(int argc, char** argv)
@@ -85,9 +165,24 @@ int main(int argc, char** argv)
     try
     {
         mv::ConfigStore store(env, std::nullopt);
+        if (auto const stateDir = store.effectiveConfig().stateDir; !store.hasFileLayer())
+        {
+            std::filesystem::create_directories(stateDir);
+            StartCheck check;
+            store.openSaved(stateDir, std::ref(check));
+        }
         auto config = store.effectiveConfig();
         mv::setLogLevel(mv::parseLogLevel(config.logLevel));
         mv::setLogFormatJson(config.logFormat != "text");
+        if (auto const keys = store.fromFile(); !keys.empty())
+        {
+            std::string names;
+            for (auto const& key : keys)
+            {
+                names += (names.empty() ? "" : ", ") + key;
+            }
+            mv::logInfo("settings_from_file", {{"file", *store.filePath()}, {"settings", names}});
+        }
         // Local time of the clock tiles (§6.2): MV_TIMEZONE beats TZ. Set before any thread starts.
         if (!config.timezone.empty())
         {
@@ -108,7 +203,6 @@ int main(int argc, char** argv)
             return 78;
         }
         std::filesystem::create_directories(config.stateDir);
-        store.ensureFile(config.stateDir + "/config.json");
         mv::RuntimeModel runtime(config);
         auto layoutsPath = config.layoutsFile.empty() ? config.stateDir + "/layouts.json" : config.layoutsFile;
         mv::LayoutBookStore layouts(config.maxInputs, config.activeLayout, layoutsPath);
@@ -183,7 +277,7 @@ int main(int argc, char** argv)
         mv::HttpServer http;
         try
         {
-            engine.checkOutputDomain();
+            mv::checkOutputDomain(config);
             node.start();
             engine.start();
             // Routes restored from routes.json; outside the engine's route lock, because

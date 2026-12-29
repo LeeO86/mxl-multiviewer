@@ -146,7 +146,7 @@ Precedence is environment, then `MV_CONFIG_FILE` (one flat JSON object of string
 | `MV_FREEZE_MS` | `2000` | no |
 | `MV_BACKGROUND_FILE` | empty | no |
 | `MV_TIMEZONE` | empty (`TZ`) | yes |
-| `MV_CONFIG_FILE` | empty (`<MV_STATE_DIR>/config.json`) | yes |
+| `MV_CONFIG_FILE` | empty (`<MV_STATE_DIR>/settings.json`) | yes |
 | `NMOS_ENABLE` | `true` | yes |
 | `NMOS_REGISTRY_ADDRESS` | empty | yes |
 | `NMOS_REGISTRY_PORT` | `3210` | yes |
@@ -282,7 +282,7 @@ Clock tiles with local time use `MV_TIMEZONE` (an IANA name such as `Europe/Zuri
 - **Flows**: per head one `video/v210` flow in the format of the head and, with `MV_AUDIO_CHANNELS` 2 or 16, one `audio/float32` flow at 48 kHz. The history is `MV_HISTORY_DURATION_NS` (200 ms). Shared memory at 200 ms and 50 fps, measured: 53 MiB per 1920×1080 head, 212 MiB per 3840×2160 head, 1 MiB per stereo flow. It counts towards the memory limit of the container.
 - **A change of `MV_OUTPUT_FORMAT` / `MV_OUT<h>_FORMAT` makes a new flow with a new id.** Connections to the old flow have to be made again.
 - **Senders can be switched off** with IS-05 `master_enable: false`: the flow is no longer written and goes from the disk, the other outputs and the preview go on. `true` writes it again with the same id. The state survives a restart. The Preview tab shows "off by NMOS", `GET /api/v1/outputs` has `video_enabled` and `audio_enabled`, and the metric is `mxl_multiviewer_sender_enabled{sender}`.
-- **State** below `MV_STATE_DIR`: `config.json` (settings saved in the UI), `layouts.json`, `routes.json` (connections of the receivers), `senders.json` (senders that are switched off) and `images/` (uploaded pictures). Back these up. `mediamtx.yml` is generated at each start.
+- **State** below `MV_STATE_DIR`: `settings.json` (settings saved in the UI; `config.json` of 1.5.0 and older is not used), `layouts.json`, `routes.json` (connections of the receivers), `senders.json` (senders that are switched off) and `images/` (uploaded pictures). Back these up. `mediamtx.yml` is generated at each start.
 - **Labels** are fixed: `MV In <n> Video`, `MV In <n> Audio`, `MV Out <h> Video`, `MV Out <h> Audio`.
 - **Delay**: an input picture shows on the output at most `MV_INPUT_OFFSET_GRAINS` (default 2) plus 2 output frames after its TAI time, when it is there in time.
 - **GPU**: optional. With `MV_BACKEND=auto` the CPU does the work when there is no NVIDIA GPU; its limits are in `docs/performance.md`.
@@ -313,6 +313,8 @@ Hardware targets are in `docs/performance.md`. They have not been measured on an
 
 ## License
 
-Apache-2.0. Vendored `third_party/doctest`, `picojson`, `stb`, and `font8x8_basic.h` keep their own notices. DejaVu Sans in `third_party/dejavu/` is under its own license. Blend2D 0.21.2 and the asmjit it ships are fetched at configure time and linked statically. Image tiles link the system libraries libcurl (curl licence, MIT-style) and libwebp with libwebpdemux (BSD-3-Clause). The WebRTC preview links the system FFmpeg libraries (LGPL; Ubuntu builds them with x264, so the image's libraries are GPL-2.0-or-later). The image carries the MediaMTX binary (MIT, licence in `/usr/share/doc/mediamtx/LICENSE`).
+**The source code in this repository is Apache-2.0**, except for the third-party files named below. **The container image is not only Apache-2.0:** the program in it is linked with Ubuntu's build of FFmpeg, which is under the GPL (version 2 or later). Who passes the image on has to follow the GPL (version 3 for the program as a whole).
+
+Vendored `third_party/doctest`, `picojson`, `stb`, and `font8x8_basic.h` keep their own notices. DejaVu Sans in `third_party/dejavu/` is under its own license. Blend2D 0.21.2 and the asmjit it ships are fetched at configure time and linked statically. Image tiles link the system libraries libcurl (curl licence, MIT-style) and libwebp with libwebpdemux (BSD-3-Clause). The WebRTC preview links the system FFmpeg libraries (LGPL; Ubuntu builds them with x264, so the image's libraries are GPL-2.0-or-later). The image carries the MediaMTX binary (MIT, licence in `/usr/share/doc/mediamtx/LICENSE`).
 
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) lists all third-party software in the image with version, licence and source. `docker/third-party.sh` makes it during the image build; the image has the list of its own build and all licence texts in `/usr/share/doc/mxl-multiviewer/`.
