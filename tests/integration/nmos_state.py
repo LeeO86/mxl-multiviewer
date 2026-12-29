@@ -151,10 +151,13 @@ def main():
         agree("back again", (192, 108), 50)
         for sender in node("senders"):
             before = connection(f"senders/{sender['id']}/active")["transport_params"]
-            http(f"/x-nmos/connection/v1.2/single/senders/{sender['id']}/staged", NMOS, "PATCH",
-                 {"activation": {"mode": "activate_immediate"}, "transport_params": [{"mxl_domain_id": "auto", "mxl_flow_id": "auto"}]})
-            after = connection(f"senders/{sender['id']}/active")["transport_params"]
-            expect(f"{sender['label']}: \"auto\" is the flow it writes", after == before, f"{before} -> {after}")
+            for value, enable in ((None, False), (None, True), ("auto", False), ("auto", True)):
+                status, _ = http(f"/x-nmos/connection/v1.2/single/senders/{sender['id']}/staged", NMOS, "PATCH",
+                                 {"master_enable": enable, "activation": {"mode": "activate_immediate"},
+                                  "transport_params": [{"mxl_domain_id": value, "mxl_flow_id": value}]})
+                after = connection(f"senders/{sender['id']}/active")
+                expect(f"{sender['label']}: {json.dumps(value)} is the flow it writes, master_enable {enable}",
+                       status == 200 and (after["master_enable"], after["transport_params"]) == (enable, before), f"{status} {before} -> {after}")
 
         receiver = next(item["id"] for item in node("receivers") if item["format"] == "urn:x-nmos:format:video")
         for enable in (True, False):

@@ -120,7 +120,7 @@ A raster or rate change changes the flow token, which mints a new flow id. On IS
 - Senders' active transport params carry this process's output domain id and the current flow id. `master_enable` is true while the head is writing.
 - `master_enable: false` on a sender stops writing that flow at the next frame and removes it from the disk; `true` writes it again with the same flow id, at the next frame. Only this sender: the head goes on composing for its other sender and the preview. The sender, flow and source stay in NMOS, `subscription.active` is `master_enable`. The state is kept in `<MV_STATE_DIR>/senders.json` and is there again after a restart; it is not part of the configuration export. With `NMOS_ENABLE=false` every sender is on. A sender that is off counts as fine in `/readyz`.
 - Opening and removing a flow happens on a thread of its own, so the head loses no frame, and the audio of the output no sample, however large the video flow is. Measured with CUDA: 1080p50 with 1 s of history, no frame lost; 2160p50, now and then one frame, and its audio follows with the next one. Every change is logged as `sender_enabled` or `sender_disabled` with the sender and the address of the client (`saved state` at the start).
-- A PATCH with `auto` on a sender resolves to the domain and flow it writes. A receiver's IS-04 `subscription.active` is its `master_enable`, also without a `sender_id`.
+- A PATCH with `auto` or `null` on a sender resolves to the domain and flow it writes. A receiver's IS-04 `subscription.active` is its `master_enable`, also without a `sender_id`.
 - Output receivers are not exposed. Inputs are not senders.
 
 ### 4.3 Sender label lookup

@@ -27,6 +27,7 @@ Fixed:
 - Audio output at 59.94 and 29.97 fps: one sample was never written after most frames, because a frame is 800.8 or 1601.6 samples long. A commit there is now 800 or 801 (1601 or 1602) samples, and they follow each other without a hole.
 - When the output lost a frame, its audio was never written. It now follows with the next frame (up to 200 ms).
 - `NMOS_REGISTRY_ADDRESS` or `NMOS_QUERY_ADDRESS` with something that is no host name or address crashed the start. It now ends with 78 and the name of the setting.
+- An IS-05 PATCH with `null` for `mxl_domain_id` or `mxl_flow_id` on a sender now means its own domain and flow, like `auto` (BCP-007-03). Before, `/active` showed `null`.
 
 ## 1.5.0
 
