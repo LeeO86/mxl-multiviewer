@@ -378,6 +378,7 @@ HttpResponse Api::handle(HttpRequest const& request)
             auto const& output = outputs[i];
             out << "{\"index\":" << output.index << ",\"format\":" << quote(output.format) << ",\"layout\":" << quote(output.layout)
                 << ",\"backend\":" << quote(output.backend) << ",\"video_flow_id\":" << quote(output.videoFlowId) << ",\"audio_flow_id\":" << quote(output.audioFlowId)
+                << ",\"video_enabled\":" << (output.videoEnabled ? "true" : "false") << ",\"audio_enabled\":" << (output.audioEnabled ? "true" : "false")
                 << ",\"domain_id\":" << quote(output.domainId) << ",\"frames\":" << output.frames << ",\"late\":" << output.late << ",\"missed\":" << output.missed
                 << ",\"compose_ms\":" << output.composeMs << ",\"audio_follow\":" << output.audioFollow << ",\"audio_channels\":" << output.audioChannels;
             // §6.1: the start layout chosen in the UI, and a layout the environment pins instead.
@@ -862,17 +863,21 @@ HttpResponse Api::handle(HttpRequest const& request)
     }
     if (path == "/livez")
     {
-        auto const age = taiNowNs() - runtime_.heartbeatNs();
-        if (runtime_.heartbeatNs() != 0 && age < 5000000000ull)
+        auto const stalled = runtime_.stalledThread();
+        if (stalled != stalledLogged_)
+        {
+            stalledLogged_ = stalled;
+            stalled.empty() ? logInfo("media_threads_ok", {}) : logError("media_thread_stalled", {{"thread", stalled}});
+        }
+        if (stalled.empty())
         {
             return jsonResponse(200, "{\"status\":\"ok\"}");
         }
-        return jsonResponse(503, "{\"status\":\"stale\"}");
+        return jsonResponse(503, "{\"status\":\"stale\",\"thread\":" + quote(stalled) + "}");
     }
     if (path == "/readyz")
     {
-        auto const age = taiNowNs() - runtime_.heartbeatNs();
-        bool const beating = runtime_.heartbeatNs() != 0 && age < 5000000000ull;
+        bool const beating = runtime_.stalledThread().empty();
         auto const outputs = runtime_.outputs();
         bool const flowsOk = std::all_of(outputs.begin(), outputs.end(), [](OutputView const& output) { return output.flowsOpen; });
         // Registered once since the start is enough: a registry that is lost later must not take the UI

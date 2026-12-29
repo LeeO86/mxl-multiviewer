@@ -2,7 +2,7 @@
 
 How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap, or not applicable. § means `SPECIFICATION.md`. "Tested with the image" means by hand with the container image, not in CI. A SHOULD that is not met is a gap too, or is named with "SHOULD" in the text.
 
-134 met, 16 gaps, 39 not applicable.
+138 met, 12 gaps, 39 not applicable.
 
 | Id | Status | Evidence |
 | --- | --- | --- |
@@ -15,23 +15,23 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | CFG-3 | met | Unknown environment variables are ignored (README, Settings). |
 | CFG-4 | met | Exit 78 with the name of the setting. Tested with the image. |
 | CFG-5 | met | README "Settings" (name, default, restart), SPECIFICATION §9 (meaning). |
-| CFG-6 | gap | `MXL_HISTORY_DURATION_NS` is not read, only the older name `MV_HISTORY_DURATION_NS`. `STATE_DIR` is for new functions; here it is `MV_STATE_DIR`. |
+| CFG-6 | met | `MXL_HISTORY_DURATION_NS` and `STATE_DIR` are read next to the older `MV_` names (`tests/unit/test_config.cpp`). |
 | CFG-7 | met | There are no secrets; the export says `"secrets": false`. |
 | CFG-8 | met | Nothing is fetched at start. Pictures from URLs use the proxy and `no_proxy` (README). |
 | CFG-9 | met | The environment wins over `config.json`; `routes.json` and `layouts.json` hold no identity, address or port. |
 | MXL-1 | met | `src/domain/scan.cpp`: one scan per second for all readers, and at once for a domain that is not in it; two domains with one id: the one with the flow, then the original (the reader fix of this release, `tests/unit/test_config.cpp`). |
 | MXL-2 | met | `Engine` creates the domain; `tests/integration/mosaic.sh`. |
-| MXL-3 | met | Log `domain_id_mismatch`, the file stays (SPECIFICATION §5.2). |
-| MXL-4 | met | Only `MV_OUTPUT_DOMAIN_DIR` is written; a mirror as output domain exits 78 (tested with the image). A directory prepared with another id is written too (log `domain_id_mismatch`), but never cleaned up or removed. |
+| MXL-3 | met | Without a configured id: log `domain_id_mismatch`, the file stays (SPECIFICATION §5.2). With one: MXL-4. |
+| MXL-4 | met | Only `MV_OUTPUT_DOMAIN_DIR` is written; a mirror, or a directory with another id than the configured one, exits 78 (`tests/integration/own_domain.py`). Without a configured id a directory with another id is written, but never cleaned up or removed. |
 | MXL-5 | met | `domain_def.json` and `options.json` are only written when they are missing (§5.2). Same files after a restart, tested. |
 | MXL-6 | met | No `hostIPC` in `deploy/`; tested in a container with its own IPC namespace. |
 | MXL-7 | met | Reads `video/v210`, `video/v210a`, `audio/float32`; writes `video/v210`, `audio/float32`. |
 | MXL-8 | met | The flow id depends on the format; README says which settings change it. `tests/integration/nmos_state.py`. |
-| MXL-9 | met | `MV_HISTORY_DURATION_NS`, default 200 ms (the name: see CFG-6). |
+| MXL-9 | met | `MV_HISTORY_DURATION_NS`, default 200 ms. |
 | MXL-10 | met | README "What an instance writes and needs". |
 | MXL-11 | gap | The hint of the audio flow is 480 samples, but each commit is one frame of the head: 960 samples at 50p, 1920 at 25p (`src/mxlio/engine.cpp`). Video is right (1). |
 | MXL-12 | met | `tests/integration/reopen.py`: 21 cases, the new picture and the new sound within 3 s; 9 of them also with `MV_HOLD_MS=5000`. Also a mirror and its origin with the same domain id, one of them dead, and copied files of a dead flow. |
-| MXL-13 | gap | Video grains are counted (`input_missing_grains_total`, `input_late_grains_total`, `input_resyncs_total`). Missing audio samples are heard as silence and are not counted. |
+| MXL-13 | met | Video: `input_missing_grains_total`, `input_late_grains_total`, `input_resyncs_total`. Audio: `input_missing_samples_total` (`tests/integration/reopen.py` "pause"). |
 | MXL-14 | met | `MV_INPUT_OFFSET_GRAINS`. |
 | MXL-15 | met | Commit in `docker/Dockerfile` and `.github/workflows/ci.yaml`. |
 | MXL-16 | not applicable | A rule for the whole installation; the commit is in the label `io.dmf.mxl.revision` and in `mxl_multiviewer_info`. |
@@ -67,7 +67,7 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | NMOS-23 | met | State `waiting`, then `running` when the flow appears; `tests/integration/mosaic.sh`. |
 | NMOS-24 | met | `routes.json`; tested with a killed and restarted container. |
 | NMOS-25 | met | It only reads other nodes (labels from the Query API). |
-| NMOS-26 | gap | A sender accepts `master_enable: false` and shows it on `/active`, but the head goes on writing. |
+| NMOS-26 | met | `master_enable` false on a sender stops the writing and removes the flow (`tests/integration/sender_enable.py`). |
 | NMOS-27 | met | The API answers as soon as the process listens; nothing at start holds it up. |
 | NET-1 | met | README "Ports", also the ports of MediaMTX; the NMOS WebSocket port is `NMOS_PORT` + 1. |
 | NET-2 | met | All ports are settings. Not covered by an automated test. |
@@ -77,7 +77,7 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | NET-6 | met | MediaMTX takes RTSP on `127.0.0.1` only (`src/ops/mediamtx.cpp`). |
 | NET-7 | gap | Works behind an HTTPS proxy under its own name, with `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL` set for the WebRTC preview (without them the page uses the ports of the built-in MediaMTX). SHOULD: the UI uses absolute paths and does not work under a sub-path. |
 | NET-8 | gap | SHOULD: a picture (at most 8 MiB) is sent in one request. |
-| HLT-1 | met | Only the heartbeat of the process counts. |
+| HLT-1 | met | Only the media threads of the process count (10 s without a pass; `tests/unit/test_config.cpp` "livez"). |
 | HLT-2 | met | `tests/integration/nmos_state.py`, `tests/unit/test_config.cpp` "readyz". "Registered" means that the Query API has returned the node; after an unclean end this can still be the record of the old process, and `/readyz` is then 200 a moment early. |
 | HLT-3 | met | Inputs are not part of it. |
 | HLT-4 | gap | The NMOS port (nmos-cpp) has no limit for connections and shares the open files with the web port: many idle connections there can keep the probes from answering. The web port is right: `tests/integration/slow_client.sh`: 100 ms with a stalled client. At most 256 web connections, 1200 idle ones tested (`tests/unit/test_http.cpp` with 600). Not measured under full GPU load. |
@@ -119,7 +119,7 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | OBS-5 | met | `mxl_multiviewer_info{version,mxl_revision,backend}`. |
 | OBS-6 | met | `mxl_multiviewer_timing_trusted`. |
 | OBS-7 | not applicable | No real-time scheduling. |
-| OBS-8 | gap | Late and missed frames per head, late, missing and unsupported grains per input. Audio gaps are not counted (MXL-13). |
+| OBS-8 | met | Late and missed frames per head; late, missing and unsupported grains and missing audio samples per input. |
 | OBS-9 | met | `/metrics` is made from counters in memory, on the web thread. |
 | OBS-10 | met | JSON lines with a level on stdout. SHOULD: there is no general rate limit for repeated errors. |
 | OBS-11 | met | `tests/unit/test_config.cpp` "metrics". |
@@ -178,9 +178,9 @@ How mxl-multiviewer meets the contract for MXL media functions. Status: met, gap
 | REL-1 | met | Tags `X.Y.Z` are never pushed twice (`.github/workflows/container.yaml`). |
 | REL-2 | met | `CHANGELOG.md`. |
 | REL-3 | met | `.github/workflows/container.yaml`; `.version` from the next image on. |
-| REL-4 | met | The image build runs the unit tests; the integration tests run on every pull request and on `main`. |
+| REL-4 | met | A version tag builds the image only after `ci.yaml` (unit and integration tests) passed on that commit. This job has not run on GitHub yet. |
 | REL-5 | met | `tests/integration/mosaic.sh`, `tests/integration/nmos_state.py`. |
-| REL-6 | met | README, `CHANGELOG.md`, `LICENSE`, licences of the bundled parts in README, `deploy/`. |
+| REL-6 | met | README, `CHANGELOG.md`, `LICENSE`, `THIRD_PARTY_LICENSES.md` with the texts in the image, `deploy/`. |
 | REL-7 | met | Examples use documentation addresses. The history of the repository is not rewritten. |
 | REL-8 | gap | The release has tag, image digest and notes. Commit, MXL commit, rollback and hardware tests are not listed for every release. |
 | REL-9 | met | In `CHANGELOG.md`. |

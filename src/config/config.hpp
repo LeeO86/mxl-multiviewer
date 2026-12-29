@@ -120,6 +120,10 @@ struct SettingDef
 };
 
 std::vector<SettingDef> const& settingSchema();
+// The second name of a setting, or nullptr.
+char const* settingAlias(std::string const& key);
+// Throws ConfigError when both names of the history or the state directory are there with different values.
+void requireOneValue(std::map<std::string, std::string> const& values);
 // Maps platform aliases onto the canonical key. Unknown names are returned unchanged.
 std::string canonicalSetting(std::string const& key);
 bool knownSetting(std::string const& key);

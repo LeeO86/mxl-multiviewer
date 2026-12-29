@@ -4,8 +4,9 @@
 usage: own_domain.py <mxl-multiviewer> <mxl-mv-writer> [ignored ...]
 
 Every case has the files of a dead flow in the output directory. With the own id the flow is cleaned up at
-the start and MXL_CLEANUP_ON_EXIT removes the directory. With another id in domain_def.json, at the start or
-only at the stop, or with another domain inside, the directory stays.
+the start and MXL_CLEANUP_ON_EXIT removes the directory. With another id in domain_def.json the start ends
+with 78 and writes nothing; without a configured id it goes on, and the directory and its flows stay. They
+also stay when the id changes while it runs, or with another domain inside.
 """
 
 import json
@@ -40,7 +41,7 @@ def ready():
         return False
 
 
-def case(name, start_id, flow_stays, domain_stays, while_running=None):
+def case(name, start_id, flow_stays, domain_stays, while_running=None, configured=OWN):
     root = f"{work}/{name.replace(' ', '-')}"
     output = root + "/mv"
     domain(output, start_id)
@@ -48,7 +49,7 @@ def case(name, start_id, flow_stays, domain_stays, while_running=None):
     time.sleep(0.5)
     writer.kill()
     writer.wait()
-    env = dict(os.environ, MXL_DOMAIN_SCAN_PATH=root, MV_OUTPUT_DOMAIN_DIR=output, MV_OUTPUT_DOMAIN_ID=OWN, MV_STATE_DIR=root + "-config",
+    env = dict(os.environ, MXL_DOMAIN_SCAN_PATH=root, MV_OUTPUT_DOMAIN_DIR=output, MV_OUTPUT_DOMAIN_ID=configured, MV_STATE_DIR=root + "-config",
                MV_BACKEND="cpu", MV_MAX_INPUTS="1", MV_OUTPUT_FORMAT="192x108p50", MV_ACTIVE_LAYOUT="1", NMOS_ENABLE="false",
                TSL_ENABLE="false", WEB_PORT=str(WEB), MXL_CLEANUP_ON_EXIT="true")
     with open(root + ".log", "w") as log:
@@ -69,8 +70,31 @@ def case(name, start_id, flow_stays, domain_stays, while_running=None):
         failed.append(name)
 
 
+def refused():
+    root = work + "/refused"
+    domain(root + "/mv", OTHER)
+    env = dict(os.environ, MXL_DOMAIN_SCAN_PATH=root, MV_OUTPUT_DOMAIN_DIR=root + "/mv", MV_OUTPUT_DOMAIN_ID=OWN, MV_STATE_DIR=root + "-config",
+               MV_BACKEND="cpu", NMOS_ENABLE="false", TSL_ENABLE="false", WEB_PORT=str(WEB), MXL_CLEANUP_ON_EXIT="true")
+    with open(root + ".log", "w") as log:
+        mv = subprocess.Popen([BIN], env=env, stdout=log, stderr=log)
+        try:
+            code = mv.wait(5)
+        except subprocess.TimeoutExpired:
+            mv.kill()
+            code = f"none ({mv.wait()} after kill)"
+    with open(root + ".log") as text:
+        named = OTHER in text.read()
+    files = os.listdir(root + "/mv")
+    ok = (code, files, named) == (78, ["domain_def.json"], True)
+    print(f"{'ok     ' if ok else 'FAILED '} another id than the configured one: exit {code}, files {files}")
+    if not ok:
+        failed.append("refused")
+
+
 case("own id", OWN, False, False)
-case("another id", OTHER, True, True)
+case("own id in capitals", OWN, False, False, configured=OWN.upper())
+case("another id, none configured", OTHER, True, True, configured="")
+refused()
 case("another id at the stop", OWN, False, True, lambda output: domain(output, OTHER))
 case("another domain inside", OWN, False, True, lambda output: domain(output + "/cam1", OTHER))
 print("test files left in " + work)

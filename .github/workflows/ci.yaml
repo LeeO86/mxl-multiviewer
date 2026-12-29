@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # container.yaml runs these tests for a version tag before it builds the image.
+  workflow_call:
 
 jobs:
   dockerfile:
@@ -116,6 +118,12 @@ jobs:
 
       - name: Integration (readiness, IS-04 and IS-05)
         run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/nmos_state.py build/mxl-multiviewer
+
+      - name: Integration (senders switched on and off by IS-05)
+        run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/sender_enable.py build/mxl-multiviewer build/mxl-mv-writer build/mxl-mv-sample
+
+      - name: Integration (switching a large flow does not stop the output)
+        run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/sender_switch.py build/mxl-multiviewer
 
       - name: Integration (clean-up only in the own domain)
         run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/own_domain.py build/mxl-multiviewer build/mxl-mv-writer

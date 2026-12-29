@@ -112,9 +112,10 @@ onUnmounted(() => clearInterval(timer));
           <dt>Audio follows</dt>
           <dd>{{ output.audio_follow ? `input ${output.audio_follow} (${output.audio_channels} channels)` : "off" }}</dd>
           <dt>Video flow</dt>
-          <dd><code :title="output.video_flow_id">{{ shortId(output.video_flow_id) }}</code></dd>
+          <dd><code :title="output.video_flow_id">{{ shortId(output.video_flow_id) }}</code><Pill v-if="!output.video_enabled" text="off by NMOS" kind="warn" /></dd>
           <dt>Audio flow</dt>
-          <dd><code v-if="output.audio_flow_id" :title="output.audio_flow_id">{{ shortId(output.audio_flow_id) }}</code><span v-else class="muted">none</span></dd>
+          <dd><code v-if="output.audio_flow_id" :title="output.audio_flow_id">{{ shortId(output.audio_flow_id) }}</code><span v-else class="muted">none</span
+            ><Pill v-if="output.audio_flow_id && !output.audio_enabled" text="off by NMOS" kind="warn" /></dd>
           <dt>Domain</dt>
           <dd><code :title="output.domain_id">{{ shortId(output.domain_id) }}</code></dd>
         </dl>

@@ -89,6 +89,11 @@ bool isUuid(std::string_view text)
     return parseBytes(text).has_value();
 }
 
+std::string canonicalUuid(std::string text)
+{
+    return parseUuid(text).value_or(text);
+}
+
 std::string uuidV5(std::string_view namespaceUuid, std::string_view name)
 {
     // URL namespace from RFC 4122 when the caller passes it; any canonical UUID is accepted.

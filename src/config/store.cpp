@@ -87,6 +87,7 @@ ConfigStore::ConfigStore(std::map<std::string, std::string> env, std::optional<s
 void ConfigStore::loadFile()
 {
     auto raw = readFlatFile(*filePath_);
+    requireOneValue(raw);
     file_.clear();
     for (auto const& [key, value] : raw)
     {
@@ -115,12 +116,17 @@ Config ConfigStore::effectiveConfig() const
     return loadConfig(env_, file_);
 }
 
+bool ConfigStore::inEnvironment(std::string const& name) const
+{
+    char const* alias = settingAlias(name);
+    return env_.count(name) != 0 || (alias != nullptr && env_.count(alias) != 0);
+}
+
 SettingSource ConfigStore::sourceOf(std::string const& key) const
 {
     std::lock_guard lock{mutex_};
     auto const name = canonicalSetting(key);
-    if (env_.count(name) != 0 || (name == "MV_OUTPUT_DOMAIN_DIR" && env_.count("MXL_OUTPUT_DOMAIN_DIR") != 0) ||
-        (name == "MV_OUTPUT_DOMAIN_ID" && env_.count("MXL_OUTPUT_DOMAIN_ID") != 0))
+    if (inEnvironment(name))
     {
         return SettingSource::Env;
     }
@@ -139,19 +145,9 @@ std::optional<std::string> ConfigStore::effectiveValue(std::string const& key) c
     {
         return it->second;
     }
-    if (name == "MV_OUTPUT_DOMAIN_DIR")
+    if (char const* alias = settingAlias(name); alias != nullptr && env_.count(alias) != 0)
     {
-        if (auto const it = env_.find("MXL_OUTPUT_DOMAIN_DIR"); it != env_.end())
-        {
-            return it->second;
-        }
-    }
-    if (name == "MV_OUTPUT_DOMAIN_ID")
-    {
-        if (auto const it = env_.find("MXL_OUTPUT_DOMAIN_ID"); it != env_.end())
-        {
-            return it->second;
-        }
+        return env_.at(alias);
     }
     if (auto const it = file_.find(name); it != file_.end())
     {
@@ -227,8 +223,7 @@ std::map<std::string, std::string> ConfigStore::mergedFile(std::map<std::string,
         {
             throw ConfigError("unknown config key " + key);
         }
-        if (env_.count(name) != 0 || (name == "MV_OUTPUT_DOMAIN_DIR" && env_.count("MXL_OUTPUT_DOMAIN_DIR") != 0) ||
-            (name == "MV_OUTPUT_DOMAIN_ID" && env_.count("MXL_OUTPUT_DOMAIN_ID") != 0))
+        if (inEnvironment(name))
         {
             throw ConfigError(name + " is set via the environment");
         }

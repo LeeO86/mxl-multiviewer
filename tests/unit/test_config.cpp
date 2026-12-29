@@ -179,7 +179,7 @@ TEST_CASE("web disable keeps probes and blocks mutations")
     Metrics metrics;
     Api api(cfg, store, layouts, runtime, metrics);
     CHECK(api.handle(HttpRequest{"GET", "/api/v1/info", {}, {}, {}}).status == 200);
-    CHECK(api.handle(HttpRequest{"GET", "/livez", {}, {}, {}}).status == 503);
+    CHECK(api.handle(HttpRequest{"GET", "/livez", {}, {}, {}}).status == 200);
     CHECK(api.handle(HttpRequest{"GET", "/metrics", {}, {}, {}}).status == 200);
     CHECK(api.handle(HttpRequest{"GET", "/preview.jpg", {}, {}, {}}).status == 404);
     CHECK(api.handle(HttpRequest{"POST", "/api/v1/config/import", {}, "{}", {}}).status == 404);
@@ -474,6 +474,63 @@ TEST_CASE("an activation is not lost to the composer's status report")
     CHECK(runtime.output(1).frames == 10);
 }
 
+TEST_CASE("history and state directory have a second name; two different values are refused")
+{
+    std::map<std::string, std::string> env{{"NMOS_ENABLE", "false"}, {"MXL_HISTORY_DURATION_NS", "300000000"}, {"STATE_DIR", "/tmp/state"}};
+    auto const cfg = loadConfig(env, {});
+    CHECK(cfg.historyNs == 300000000);
+    CHECK(cfg.stateDir == "/tmp/state");
+    ConfigStore const store(env, std::nullopt);
+    CHECK(store.sourceOf("MV_STATE_DIR") == SettingSource::Env);
+    CHECK(store.effectiveValue("MV_HISTORY_DURATION_NS") == "300000000");
+    env["MV_STATE_DIR"] = "/tmp/state";
+    CHECK(loadConfig(env, {}).stateDir == "/tmp/state");
+    env["MV_STATE_DIR"] = "/tmp/other";
+    CHECK_THROWS_WITH_AS(loadConfig(env, {}), "MV_STATE_DIR and STATE_DIR are two names of one setting and have different values", ConfigError);
+    env.erase("MV_STATE_DIR");
+    env["MV_HISTORY_DURATION_NS"] = "200000000";
+    CHECK_THROWS_AS(loadConfig(env, {}), ConfigError);
+}
+
+TEST_CASE("yes/no settings and the log level: anything unknown is refused with the name of the setting")
+{
+    for (std::string const name : {"MXL_CLEANUP_ON_EXIT", "NMOS_ENABLE", "NMOS_DNS_SD", "WEB_ENABLE", "TSL_ENABLE", "TSL_V31"})
+    {
+        CAPTURE(name);
+        for (auto const* value : {"true", "FALSE", "1", "0", "Yes", "no", "On", "off"})
+        {
+            CHECK_NOTHROW(loadConfig({{"NMOS_HOST_ADDRESS", "192.0.2.1"}, {name, value}}, {}));
+        }
+        for (auto const* value : {"", "enabled", "2", "tru"})
+        {
+            CHECK_THROWS_WITH_AS(loadConfig({{"NMOS_HOST_ADDRESS", "192.0.2.1"}, {name, value}}, {}), doctest::Contains(name.c_str()), ConfigError);
+        }
+    }
+    CHECK_THROWS_WITH_AS(loadConfig({{"NMOS_ENABLE", "false"}, {"LOG_LEVEL", "loud"}}, {}), doctest::Contains("LOG_LEVEL"), ConfigError);
+}
+
+TEST_CASE("livez: 503 with the thread that made no pass for 10 s")
+{
+    ConfigStore store({{"NMOS_ENABLE", "false"}, {"MV_BACKEND", "cpu"}}, std::nullopt);
+    auto const cfg = store.effectiveConfig();
+    LayoutBookStore layouts(cfg.maxInputs, cfg.activeLayout, "");
+    RuntimeModel runtime(cfg);
+    Metrics metrics;
+    Api api(cfg, store, layouts, runtime, metrics);
+    auto const live = [&] { return api.handle(HttpRequest{"GET", "/livez", {}, {}, {}}); };
+    auto const now = std::chrono::steady_clock::now();
+    CHECK(live().status == 200); // the start: no thread has made a pass yet
+    runtime.beat("head 1", now - std::chrono::seconds(9));
+    runtime.beat("overlay 1", now);
+    CHECK(live().status == 200);
+    runtime.beat("head 1", now - std::chrono::seconds(11));
+    CHECK(live().status == 503);
+    CHECK(live().body == R"({"status":"stale","thread":"head 1"})");
+    CHECK(api.handle(HttpRequest{"GET", "/readyz", {}, {}, {}}).body.find(R"("beating":false)") != std::string::npos);
+    runtime.beat("head 1");
+    CHECK(live().status == 200);
+}
+
 TEST_CASE("readyz: output flows, then one registration, which a lost registry does not take back")
 {
     std::map<std::string, std::string> env{{"MV_BACKEND", "cpu"}, {"NMOS_REGISTRY_ADDRESS", "192.0.2.1"}, {"MV_OUTPUTS", "2"}};
@@ -489,7 +546,7 @@ TEST_CASE("readyz: output flows, then one registration, which a lost registry do
         CHECK(response.status == status);
         CHECK(response.body.find(part) != std::string::npos);
     };
-    runtime.touch();
+    runtime.beat("head 1");
     ready(503, R"("output_flows":false,"nmos":false)");
     for (int head = 1; head <= 2; ++head)
     {
@@ -580,6 +637,8 @@ TEST_CASE("uuid v5 ids")
     CHECK(ids.videoReceiver(1) != ids.audioReceiver(1));
     CHECK(isUuid(ids.node));
     CHECK_FALSE(isUuid("not-a-uuid"));
+    CHECK(canonicalUuid("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA") == "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    CHECK(canonicalUuid("not-a-uuid") == "not-a-uuid");
 }
 
 TEST_CASE("tai index rounding matches MXL")

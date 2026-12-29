@@ -1,6 +1,7 @@
 #include "domain/scan.hpp"
 
 #include "util/jsonutil.hpp"
+#include "util/uuid.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -51,7 +52,8 @@ std::optional<std::string> readDomainId(std::string const& domainDir)
     {
         return std::nullopt;
     }
-    return json::fieldString(*root, "id");
+    auto id = json::fieldString(*root, "id");
+    return id ? std::optional(canonicalUuid(std::move(*id))) : std::nullopt;
 }
 
 bool isMirrorDomain(std::string const& domainDir)
@@ -86,7 +88,7 @@ std::vector<DomainInfo> scanDomains(std::string const& root)
         }
         DomainInfo info;
         info.path = entry.path().string();
-        info.id = *id;
+        info.id = canonicalUuid(*id);
         info.label = json::fieldString(*def, "label").value_or("");
         info.mirror = mirrorFlag(*def);
         out.push_back(std::move(info));
