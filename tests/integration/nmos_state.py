@@ -6,7 +6,7 @@ usage: nmos_state.py <mxl-multiviewer> [ignored ...]
 /readyz: 503 with a reason until the node was registered once, 200 from then on, also while the registry
 is away (nmos_registered false, nmos_registry_up 0) and after it came back empty. Then the output format
 changes: flow, source and sender on IS-04, the sender on IS-05 and the flow on disk must agree. The same
-ids come back after a restart.
+ids come back after a restart. A state volume that hangs during an activation does not stop an output.
 """
 
 import json
@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -81,6 +82,10 @@ def metric(name):
         if line.startswith("mxl_multiviewer_" + name + " "):
             return float(line.split()[-1])
     return None
+
+
+def output_frames():
+    return sum(float(line.split()[-1]) for line in http("/metrics")[1].splitlines() if line.startswith("mxl_multiviewer_output_frames_total"))
 
 
 def ids():
@@ -167,6 +172,24 @@ def main():
             time.sleep(1)
             seen = node(f"receivers/{receiver}")["subscription"]["active"], connection(f"receivers/{receiver}/active")["master_enable"]
             expect(f"receiver without a sender id, master_enable {enable}: IS-04 and IS-05 agree", seen == (enable, enable), seen)
+
+        # The write of routes.json waits in open() until somebody reads the FIFO; the activation waits with it.
+        fifo = work + "/config/routes.json.tmp"
+        os.mkfifo(fifo)
+        activation = threading.Thread(target=http, args=(f"/x-nmos/connection/v1.2/single/receivers/{receiver}/staged", NMOS, "PATCH",
+                                                         {"master_enable": True, "activation": {"mode": "activate_immediate"}}))
+        activation.start()
+        time.sleep(1)
+        http("/api/v1/outputs/1", method="PUT", body={"format": "320x180p25"})
+        time.sleep(2)
+        frames = output_frames()
+        time.sleep(1)
+        expect("a new format while the state volume hangs: the output goes on", output_frames() > frames + 10, f"{frames} -> {output_frames()}")
+        with open(fifo) as text:
+            text.read()
+        activation.join()
+        time.sleep(1)
+        agree("after the hang", (320, 180), 25)
 
         mv.send_signal(signal.SIGTERM)
         expect("exit 143 after SIGTERM", mv.wait(15) == 143, mv.returncode)
